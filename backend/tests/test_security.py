@@ -303,8 +303,8 @@ def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
     result = bad.get_json()["session"]
     assert result["answers"][0]["input_values"] == ["张" * 30, "123"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert result["answers"][0]["earned_points"] == [0, 1.8]
-    assert result["raw_score"] == 1.8
+    assert result["answers"][0]["earned_points"] == [-2.8, 1.8]
+    assert result["raw_score"] == -1.0
     assert result["correct_count"] == 1
     assert result["wrong_count"] == 1
     assert result["accuracy"] == 0.5
@@ -325,6 +325,7 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
             "min_speed_cpm": 1,
             "min_accuracy": 0.9,
             "column_keys": [keys["姓名"], keys["号码"]],
+            "visibility": "private",
         },
     )
     comp = response.get_json()["competition"]
@@ -332,10 +333,11 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     code = comp["join_code"]
     assert alice.post(f"/api/competitions/{comp_uuid}/publish").status_code == 200
     assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["join_code"] is None
-    assert bob.get("/api/competitions").get_json()["items"][0]["join_code"] is None
-    # Joining is only possible by invite code via /api/competitions/join; there
-    # is no per-competition join endpoint.
-    assert bob.post(f"/api/competitions/{comp_uuid}/join").status_code == 404
+    assert bob.get("/api/competitions").get_json()["items"] == []
+    # A private competition cannot be joined directly without its invite code.
+    refused = bob.post(f"/api/competitions/{comp_uuid}/join")
+    assert refused.status_code == 403
+    assert refused.get_json()["error"]["code"] == "INVITE_CODE_REQUIRED"
 
     app.config["JOIN_CODE_FAILURE_LIMIT"] = 3
     for _ in range(3):
@@ -346,6 +348,9 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert blocked.headers.get("Retry-After")
     app.extensions["rate_limiter"].clear()
     assert bob.post("/api/competitions/join", json={"code": code}).status_code == 200
+    visible_after_join = bob.get("/api/competitions").get_json()["items"]
+    assert [item["uuid"] for item in visible_after_join] == [comp_uuid]
+    assert visible_after_join[0]["join_code"] is None
     assert alice.post("/api/competitions/join", json={"code": code}).status_code == 200
     assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
 
@@ -384,8 +389,8 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert bad.status_code == 200, bad.get_json()
     result = bad.get_json()["session"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert result["answers"][0]["earned_points"] == [0, 1.8]
-    assert result["raw_score"] == 1.8
+    assert result["answers"][0]["earned_points"] == [-2.8, 1.8]
+    assert result["raw_score"] == -1.0
     assert result["accuracy"] == 0.5
     assert result["threshold_met"] is False
     assert result["score"] == 0

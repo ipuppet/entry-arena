@@ -10,7 +10,11 @@ Scoring rules:
   7 for lowercase letters, 9 for uppercase letters/symbols, 14 for CJK and
   other letters and 7 for remaining characters; 10 weight units equal 1 point,
   so a character is worth 0.6 / 0.7 / 0.9 / 1.4 points respectively.
-- Wrong or unanswered cells earn 0 points.
+- A wrong or blank cell before the last entered content deducts the same
+  difficulty-weighted points, so a score may become negative.
+- Cells after the last non-whitespace input are unfinished and score 0
+  (neither earn nor deduct).  A submitted row can therefore end with unscored
+  trailing blanks.
 """
 
 from __future__ import annotations
@@ -40,6 +44,11 @@ SCORE_UNIT = 10
 def _count_chars(value) -> int:
     """Count typed non-whitespace Unicode characters."""
     return len("".join(str(value or "").split()))
+
+
+def _has_content(value) -> bool:
+    """Whitespace-only input is treated as blank when finding the cutoff."""
+    return bool(str(value or "").strip())
 
 
 def _char_weight_units(char: str) -> int:
@@ -82,22 +91,80 @@ def cell_points(target) -> float:
 
     Each non-whitespace character is scored individually (see
     :func:`char_points`); the target must be entered exactly to earn points.
+    The same amount is deducted when an in-scope cell is wrong or blank.
     """
     units = sum(_char_weight_units(char) for char in str(target or ""))
     return units_to_points(units)
+
+
+def _field_points_to_units(field_points: list) -> list[int]:
+    return [int(round(float(points or 0) * SCORE_UNIT)) for points in field_points]
+
+
+def apply_attempt_scope(results: list[dict]) -> list[dict]:
+    """Apply the last-entered cutoff and signed scoring to per-row results.
+
+    ``results`` are ordered by ``seq``.  Locate the final non-whitespace input
+    across all rows/cells.  Every cell up to and including it is in scope:
+    correct earns its field value, wrong or blank deducts it.  Every cell after
+    it is unfinished and contributes exactly 0.  This function updates each
+    result with ``fields_scored`` and signed ``earned_points``, then returns
+    the results in sequence order.
+    """
+    ordered = sorted(results, key=lambda item: item.get("seq", 0))
+    last_row = -1
+    last_field = -1
+    for row_index, result in enumerate(ordered):
+        field_points = result.get("field_points") or []
+        inputs = result.get("input_values") or []
+        width = max(len(field_points), len(inputs))
+        for field_index in range(width):
+            value = inputs[field_index] if field_index < len(inputs) else ""
+            if _has_content(value):
+                last_row = row_index
+                last_field = field_index
+
+    for row_index, result in enumerate(ordered):
+        field_points = list(result.get("field_points") or [])
+        correct = list(result.get("fields_correct") or [])
+        width = len(field_points)
+        if len(correct) < width:
+            correct.extend([False] * (width - len(correct)))
+        if row_index < last_row:
+            scored = [True] * width
+        elif row_index == last_row:
+            scored = [index <= last_field for index in range(width)]
+        else:
+            scored = [False] * width
+
+        earned_units: list[int] = []
+        for index, units in enumerate(_field_points_to_units(field_points)):
+            if not scored[index]:
+                earned_units.append(0)
+            elif index < len(correct) and correct[index]:
+                earned_units.append(units)
+            else:
+                earned_units.append(-units)
+
+        result["fields_scored"] = scored
+        result["earned_points"] = [units_to_points(units) for units in earned_units]
+        result["points"] = units_to_points(sum(earned_units))
+    return ordered
 
 
 def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = None) -> dict:
     """Judge the cells of one question row independently.
 
     There is deliberately no row-level correct/wrong result.  ``fields_correct``
-    records each cell; ``field_points`` is the difficulty-weighted value a correct
-    cell is worth; ``earned_points`` is that
-    value only when the cell is correct.  String comparison keeps leading
-    zeros and letter case.  ``chars`` counts the non-whitespace characters
-    typed in the row and feeds characters-per-minute.  For each cell the
-    counted characters are capped at the target's non-whitespace length, so
-    submitting an overlong wrong value is allowed but cannot inflate speed.
+    records each cell; ``field_points`` is the difficulty-weighted value a
+    correct cell is worth; ``fields_scored`` marks the cells at or before the
+    last non-whitespace input in this row.  In-scope wrong/blank cells earn the
+    negative of ``field_points``; trailing blank cells earn 0.  String
+    comparison keeps leading zeros and letter case.  ``chars`` counts the
+    non-whitespace characters typed in the row and feeds characters-per-minute.
+    For each cell the counted characters are capped at the target's
+    non-whitespace length, so submitting an overlong wrong value is allowed but
+    cannot inflate speed.
     """
     target_values = [str(value or "") for value in (targets or [])]
     input_values = [str(value or "") for value in (inputs or [])]
@@ -109,26 +176,23 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         sum(_char_weight_units(char) for char in target) for target in target_values
     ]
     field_points = [units_to_points(units) for units in field_units]
-    earned_units = [
-        units if correct else 0
-        for units, correct in zip(field_units, fields_correct)
-    ]
-    earned_points = [
-        units_to_points(units) for units in earned_units
-    ]
     chars = sum(
         min(_count_chars(value), _count_chars(target))
         for value, target in zip(input_values, target_values)
     )
-    return {
+    result = {
         "seq": seq,
         "fields_correct": fields_correct,
         "field_points": field_points,
-        "earned_points": earned_points,
-        "points": units_to_points(sum(earned_units)),
+        "fields_scored": [],
+        "earned_points": [],
+        "points": 0.0,
         "elapsed_ms": elapsed_ms,
         "chars": chars,
+        "input_values": input_values,
     }
+    apply_attempt_scope([result])
+    return result
 
 
 def summarize(
@@ -136,31 +200,39 @@ def summarize(
     total_count: int,
     duration_ms: int = 0,
 ) -> dict:
-    """Aggregate submitted cell results into session counters.
+    """Aggregate cell results into session counters.
 
-    ``results`` only contains submitted rows.  Scoring and statistics are per
-    cell, never per row: a row with one wrong cell still earns points for its
-    correct cells.  ``total_count`` is the total number of answer cells;
-    ``correct_count`` and ``wrong_count`` are cell counts, and accuracy is
-    correct cells divided by answered cells.  Unanswered cells are excluded
-    from accuracy and score.  Each correct cell contributes its difficulty-weighted
-    ``earned_points``.  Practice and competition sessions share these exact
-    rules.  Speed is non-whitespace typed characters per minute, rounded to the
-    nearest integer, using a server-derived duration.
+    ``results`` should cover every session answer row (unsubmitted rows may
+    use blank inputs) so the last-entered cutoff is computed over the whole
+    attempt.  Scoring and statistics are per cell, never per row.
+    ``total_count`` is the total number of answer cells.  ``answered_count``
+    counts cells inside the scoring scope (through the last entered content);
+    trailing unfinished cells are excluded from both accuracy and score.
+    ``wrong_count`` includes wrong and blank in-scope cells, so
+    ``answered_count = correct_count + wrong_count``.  Accuracy is correct
+    cells divided by in-scope cells.  Signed ``earned_points`` may make
+    ``raw_score`` negative.  Speed is non-whitespace typed characters per
+    minute, rounded to the nearest integer, using a server-derived duration.
     """
+    ordered = apply_attempt_scope([dict(result) for result in results])
     correct = 0
     answered = 0
     raw_units = 0
-    for result in results:
-        fields = result["fields_correct"]
-        answered += len(fields)
-        correct += sum(1 for ok in fields if ok)
+    for result in ordered:
+        scored = result.get("fields_scored") or []
+        fields = result.get("fields_correct") or []
+        answered += sum(1 for flag in scored if flag)
+        correct += sum(
+            1
+            for index, ok in enumerate(fields)
+            if index < len(scored) and scored[index] and ok
+        )
         raw_units += sum(
             int(round(points * SCORE_UNIT)) for points in result["earned_points"]
         )
     wrong = answered - correct
     accuracy = round(correct / answered, 4) if answered else 0.0
-    total_chars = sum(int(result.get("chars", 0)) for result in results)
+    total_chars = sum(int(result.get("chars", 0)) for result in ordered)
     speed_cpm = int(round(total_chars * 60000 / duration_ms)) if duration_ms > 0 else 0
     raw_score = units_to_points(raw_units)
     return {
@@ -181,7 +253,9 @@ def apply_thresholds(summary: dict, min_speed_cpm, min_accuracy) -> dict:
     """Competition gate: below either threshold the effective score is 0.
 
     ``raw_score`` is preserved so results can still explain what was earned
-    before the gate.  Missing thresholds are treated as 0 (always met).
+    (or deducted) before the gate.  Missing thresholds are treated as 0
+    (always met).  A negative raw score is still valid when the thresholds are
+    met.
     """
     speed = int(summary.get("speed_cpm") or 0)
     accuracy = float(summary.get("accuracy") or 0.0)

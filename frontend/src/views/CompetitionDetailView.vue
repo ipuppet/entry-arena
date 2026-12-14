@@ -30,6 +30,9 @@ let reconnectAttempts = 0
 const uuid = computed(() => route.params.uuid)
 const my = computed(() => comp.value?.my_participant || null)
 const isCreator = computed(() => !!comp.value?.is_creator)
+const visibilityLabel = computed(() =>
+  comp.value?.visibility === 'private' ? '私有' : '公开'
+)
 const canDelete = computed(
   () => !!comp.value && (comp.value.is_creator || auth.isAdmin) && comp.value.status !== 'running'
 )
@@ -190,7 +193,10 @@ async function runLifecycle(action) {
   if (busy.value) return
   const messages = {
     publish: {
-      confirm: '发布后比赛对所有人可见，用户（包括创建者）均需凭邀请码主动加入。创建者默认不参赛。确定发布吗？',
+      confirm:
+        comp.value?.visibility === 'private'
+          ? '发布后私有比赛不会出现在未参加者的列表，用户（包括创建者）需凭邀请码主动加入。创建者默认不参赛。确定发布吗？'
+          : '发布后公开比赛会显示在列表中，用户（包括创建者）无需邀请码即可直接加入。创建者默认不参赛。确定发布吗？',
       ok: '比赛已发布',
     },
     start: {
@@ -240,6 +246,20 @@ async function joinCompetition() {
   busy.value = 'join'
   try {
     const { data } = await api.post('/competitions/join', { code: comp.value.join_code })
+    comp.value = data.competition
+    notify('已加入比赛', 'success')
+  } catch {
+    await load(false)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function joinPublicCompetition() {
+  if (busy.value || !comp.value) return
+  busy.value = 'join'
+  try {
+    const { data } = await api.post(`/competitions/${uuid.value}/join`)
     comp.value = data.competition
     notify('已加入比赛', 'success')
   } catch {
@@ -320,6 +340,7 @@ onBeforeUnmount(stopRealtime)
             <span class="tag" :class="`tag-${comp.status === 'running' ? 'running' : comp.status}`">
               {{ competitionStatusLabel(comp.status) }}
             </span>
+            · <span class="tag">{{ visibilityLabel }}</span>
             · 创建者 {{ comp.creator?.nickname || '—' }}
             · 套题「{{ comp.bank_name }}」
             · <span class="live-state" :class="`live-${realtimeState}`" role="status">{{ realtimeLabel }}</span>
@@ -359,11 +380,23 @@ onBeforeUnmount(stopRealtime)
         <div class="status-main">
           <template v-if="comp.status === 'draft'">
             <strong>草稿仅创建者可见。</strong>
-            发布后比赛对所有人可见；创建者默认不参赛，如需参赛须凭邀请码主动加入。
+            <template v-if="comp.visibility === 'private'">
+              发布为私有比赛后，不会显示在未参加者的列表中，需凭邀请码加入；已加入的参赛者仍能看见。
+            </template>
+            <template v-else>
+              发布为公开比赛后会显示在比赛列表中，无需邀请码即可直接加入。
+            </template>
+            创建者默认不参赛，如需参赛须主动加入。
           </template>
           <template v-else-if="comp.status === 'open'">
             <strong>报名中。</strong>
-            把邀请码分享给参赛者；创建者默认不参赛，如需参赛也须主动加入。人齐后由创建者点击「开始比赛」。开始后不能再加入或修改设置。
+            <template v-if="comp.visibility === 'private'">
+              私有比赛不显示在未参加者的列表中，请把邀请码分享给参赛者；已加入的参赛者仍能在列表中看到。
+            </template>
+            <template v-else>
+              公开比赛会显示在比赛列表中，用户可直接加入，无需邀请码。
+            </template>
+            创建者默认不参赛，如需参赛也须主动加入。人齐后由创建者点击「开始比赛」，开始后不能再加入或修改设置。
           </template>
           <template v-else-if="comp.status === 'running'">
             <strong>比赛进行中。</strong>
@@ -377,14 +410,25 @@ onBeforeUnmount(stopRealtime)
 
         <div class="status-actions">
           <div v-if="isCreator || auth.isAdmin" class="join-code">
-            <span class="muted small">邀请码</span>
+            <span class="muted small">
+              {{ comp.visibility === 'public' ? '邀请码（可选）' : '邀请码' }}
+            </span>
             <strong class="mono code-text">{{ comp.join_code }}</strong>
             <button class="btn btn-sm" type="button" @click="copyJoinCode">复制</button>
           </div>
 
           <template v-if="comp.status === 'open' && !my">
             <button
-              v-if="comp.join_code"
+              v-if="comp.visibility === 'public'"
+              class="btn btn-primary"
+              type="button"
+              :disabled="!!busy"
+              @click="joinPublicCompetition"
+            >
+              <span v-if="busy === 'join'" class="spinner"></span>直接加入比赛
+            </button>
+            <button
+              v-else-if="comp.join_code"
               class="btn btn-primary"
               type="button"
               :disabled="!!busy"
@@ -432,6 +476,13 @@ onBeforeUnmount(stopRealtime)
 
       <div class="info-grid">
         <div class="card info-card">
+          <div class="info-label">公开范围</div>
+          <div class="info-value small-value">{{ visibilityLabel }}</div>
+          <div class="muted small">
+            {{ comp.visibility === 'private' ? '不显示在未参加者的列表，需邀请码加入' : '显示在列表中，无需邀请码即可加入' }}
+          </div>
+        </div>
+        <div class="card info-card">
           <div class="info-label">最低录入速度</div>
           <div class="info-value">{{ comp.min_speed_cpm }} <small>字符/分钟</small></div>
         </div>
@@ -471,9 +522,9 @@ onBeforeUnmount(stopRealtime)
 
       <div class="threshold-note">
         低于任一阈值，本次比赛得分记为 <strong>0 分</strong>（原始得分仍会保留供查看）。
-        正确率与练习算法一致：按<strong>已作答项</strong>计算，未作答不计入；每个正确项按字符难度加权计分
+        正确率与练习算法一致：按<strong>计分项</strong>计算，最后一个非空输入之后的未完成项不计入；每个正确项按字符难度加权计分
         <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
-        （空白不计分），错误项 0 分。
+        （空白不计分）；错误或留空项扣相同分值，可以扣成负分，最后一个非空输入之后的未完成项记 0 分（不加不扣）。
       </div>
 
       <div class="card">
@@ -504,7 +555,7 @@ onBeforeUnmount(stopRealtime)
                 <th class="text-right">原始分</th>
                 <th class="text-right">录入速度（字符/分）</th>
                 <th class="text-right">正确率</th>
-                <th class="text-right">正确 / 已答 / 总项数</th>
+                <th class="text-right">正确 / 计分项 / 总项数</th>
                 <th class="text-right">用时</th>
                 <th></th>
               </tr>

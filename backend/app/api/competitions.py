@@ -62,6 +62,15 @@ def join_by_code():
     return jsonify({"competition": competition_service.detail_for(comp, current_user)})
 
 
+@bp.post("/<uuid>/join")
+@login_required
+def join_public(uuid: str):
+    comp = competition_service.get_visible_competition(uuid, current_user)
+    competition_service.join_public_competition(comp, current_user)
+    publish_competition_change(comp.uuid)
+    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+
+
 @bp.get("/<uuid>")
 @login_required
 def get_competition(uuid: str):

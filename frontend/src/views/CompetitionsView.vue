@@ -28,6 +28,7 @@ const scopes = [
 
 const code = ref('')
 const joining = ref(false)
+const joiningUuid = ref('')
 
 async function load() {
   loading.value = true
@@ -75,6 +76,21 @@ async function joinByCode() {
   }
 }
 
+async function joinPublic(c) {
+  if (joiningUuid.value || !c || c.visibility !== 'public') return
+  joiningUuid.value = c.uuid
+  try {
+    await api.post(`/competitions/${c.uuid}/join`)
+    notify('已加入比赛', 'success')
+    router.push({ name: 'competition-detail', params: { uuid: c.uuid } })
+  } catch {
+    // toast shown by interceptor; refresh list in case status changed
+    load()
+  } finally {
+    joiningUuid.value = ''
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -84,7 +100,7 @@ onMounted(load)
       <div>
         <h1>比赛模式</h1>
         <p>
-          每次比赛由管理员指定套题，创建者勾选使用的列（默认全选）并设置最低录入速度（字符/分钟）与最低正确率；低于任一阈值本次得分记为 0 分。
+          每次比赛由管理员指定套题，创建者勾选使用的列（默认全选）、设置公开或私有以及最低录入速度（字符/分钟）与最低正确率；公开比赛可直接加入，私有比赛需邀请码且不会显示在未参加者的列表中，低于任一阈值本次得分记为 0 分。
         </p>
       </div>
       <div class="actions">
@@ -96,7 +112,9 @@ onMounted(load)
       <div class="join-row">
         <div>
           <strong>通过邀请码加入</strong>
-          <div class="muted small">只有「报名中」的比赛可以加入；创建者默认不参赛，如需参赛也要凭邀请码加入。</div>
+          <div class="muted small">
+            公开比赛可在列表或详情页直接加入，无需邀请码；私有比赛需邀请码。只有「报名中」的比赛可以加入；创建者默认不参赛，如需参赛也须主动加入。
+          </div>
         </div>
         <form class="join-form" @submit.prevent="joinByCode">
           <input
@@ -132,7 +150,7 @@ onMounted(load)
 
       <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="items.length === 0" class="empty">
-        暂无比赛。你可以新建一场比赛，或使用邀请码加入。
+        暂无可见比赛。你可以新建一场比赛，或使用私有比赛的邀请码加入。
       </div>
       <div v-else class="table-wrap">
         <table class="table">
@@ -151,6 +169,9 @@ onMounted(load)
             <tr v-for="c in items" :key="c.uuid">
               <td>
                 <strong>{{ c.title }}</strong>
+                <span class="tag" style="margin-left: 6px">
+                  {{ c.visibility === 'private' ? '私有' : '公开' }}
+                </span>
                 <div class="muted small">
                   创建者：{{ c.creator?.nickname || '—' }}
                   <template v-if="c.is_creator">（我）</template>
@@ -182,7 +203,20 @@ onMounted(load)
                 <span v-else class="muted small">未加入</span>
               </td>
               <td class="text-right">
-                <RouterLink class="btn btn-sm btn-primary" :to="{ name: 'competition-detail', params: { uuid: c.uuid } }">
+                <button
+                  v-if="c.visibility === 'public' && c.status === 'open' && !c.my_participant"
+                  class="btn btn-sm btn-primary"
+                  type="button"
+                  :disabled="joiningUuid === c.uuid"
+                  @click="joinPublic(c)"
+                >
+                  <span v-if="joiningUuid === c.uuid" class="spinner"></span>直接加入
+                </button>
+                <RouterLink
+                  class="btn btn-sm"
+                  :class="{ 'btn-primary': !(c.visibility === 'public' && c.status === 'open' && !c.my_participant) }"
+                  :to="{ name: 'competition-detail', params: { uuid: c.uuid } }"
+                >
                   进入
                 </RouterLink>
               </td>

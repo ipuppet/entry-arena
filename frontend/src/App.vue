@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from './api/client'
 import { useAuthStore } from './stores/auth'
-import { notify, toasts } from './notify'
+import { dismissToast, notify, toasts } from './notify'
 
 const route = useRoute()
 const router = useRouter()
@@ -136,8 +136,17 @@ async function handleLogout() {
     </main>
 
     <div class="toast-container" aria-live="polite">
-      <div v-for="t in toasts" :key="t.id" class="toast" :class="`toast-${t.type}`">
-        {{ t.message }}
+      <div v-for="t in toasts" :key="t.id" class="toast" :class="`toast-${t.type}`" role="status">
+        <span class="toast-message">{{ t.message }}</span>
+        <button
+          class="toast-close"
+          type="button"
+          aria-label="关闭消息"
+          title="关闭消息"
+          @click="dismissToast(t.id)"
+        >
+          ×
+        </button>
       </div>
     </div>
 
@@ -218,7 +227,7 @@ async function handleLogout() {
             <input id="pref-allow-revision" v-model="prefAllowRevision" type="checkbox" />
             <span>
               <strong>练习时允许退回修改已提交的题目</strong>
-              <small class="muted">开启后，答题过程中可点击已完成题目旁的「修改」返回并重新编辑该行，保存后按新输入重新计分；关闭后每行提交后不能再修改。</small>
+              <small class="muted">开启后，答题过程中可点击已完成题目的题号返回并重新编辑该行，保存后按新输入重新计分；关闭后每行提交后不能再修改。</small>
             </span>
           </label>
           <p class="muted small">

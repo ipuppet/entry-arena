@@ -214,13 +214,13 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 ```
 
 - `seq` 不能重复（`400 DUPLICATE_SEQ`）、必须在本次题目中（`400 INVALID_SEQ`）。
-- 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格错误即得 0 分；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记；不存在整行 `is_correct`，正确率、得分与历史统计都只按单元格计算。
+- 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配（留空）处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格判错并扣除应得分值；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记，`fields_scored` 标记该格是否在计分范围内；不存在整行 `is_correct`，正确率、得分与历史统计都只按单元格计算。
 - `elapsed_ms` 可空或 0–24h 整数，仅作展示，超过服务端测得总用时会被截断；请求中的 `duration_ms` 被忽略（旧客户端仍可发送，不参与计分）。
 - 计时：`duration_ms = now - session.started_at`（服务端 UTC 时间），因此客户端无法通过提交较小的时长来放大速度。
-- 计分：`cell_points(target) = Σ char_points(字符)`，按输入难度加权；内部权重单位为数字与标点 6、小写字母 7、大写字母与符号 9、汉字等其他文字 14、其余字符 7（空白不计），每 10 权重单位折算 1 分（保留 1 位小数），即 0.6 / 0.7 / 0.9 / 1.4 / 0.7 分。正确单元格得 `field_points` 对应的 `earned_points`，错误或未作答得 0，`raw_score = Σ earned_points`。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；普通练习与比赛统一使用 `accuracy = round(correct_count / answered_count, 4)`，未作答单元格不计入正确率（全未作答为 0）。
+- 计分：`cell_points(target) = Σ char_points(字符)`（即 `field_points`），按输入难度加权；内部权重单位为数字与标点 6、小写字母 7、大写字母与符号 9、汉字等其他文字 14、其余字符 7（空白不计），每 10 权重单位折算 1 分（保留 1 位小数），即 0.6 / 0.7 / 0.9 / 1.4 / 0.7 分。**错误或留空扣分**：以所有题目行的顺序、从第一个输入项到最后一个非空白输入项（含）为计分范围；范围内正确格得 `+field_points`，错误格或留空格扣 `-field_points`，`earned_points` 为带符号的分值；最后一个非空白输入之后尚未完成的格子得 0（不加不扣，`fields_scored=false`）。`raw_score = Σ earned_points`，可以为负。`answered_count` 为最后一个非空白输入之前的计分格数（兼容字段名，UI 显示为「计分项」）；`correct_count` 为其中正确格数，`wrong_count = answered_count - correct_count`（含错误与留空）；`accuracy = round(correct_count / answered_count, 4)`，没有计分格时为 0。未提交整行按空白参与范围计算，但在没有后续输入时整行都属于未完成、均记 0。
 - **速度**：`speed_cpm = round(total_chars × 60000 / duration_ms)`；`total_chars` 是已提交的所选列输入去掉所有空白后的 Unicode 字符数（数字、字母、中文、标点均计入），但每个单元格最多只计其目标值非空白字符数（`min(输入字符数, 目标字符数)`），超长错误输入不能放大速度；`duration_ms<=0` 时速度为 0。
 - **比赛阈值**：仅比赛 session 应用。`speed_cpm >= min_speed_cpm` 且 `accuracy >= min_accuracy` 时 `threshold_met=true`、`score=raw_score`；否则 `threshold_met=false`、`score=0`，`raw_score` 保留。普通练习 `threshold_met` 恒为 `true`、`score=raw_score`。
-- 响应 `200 { "session": { ..., "status": "finished", "finished_at": "…", "answers": [ { "seq", "target_values": [...], "input_values": [...] | null, "fields_correct": [bool...], "field_points": [float...], "earned_points": [float...], "elapsed_ms", "answered" } ] } }`；`session.columns` 同样是本次使用的列快照。未作答的题目 `input_values=null`、`fields_correct=[]`、`earned_points=[]`。
+- 响应 `200 { "session": { ..., "status": "finished", "finished_at": "…", "answers": [ { "seq", "target_values": [...], "input_values": [...] | null, "fields_correct": [bool...], "fields_scored": [bool...], "field_points": [float...], "earned_points": [float...], "elapsed_ms", "answered" } ] } }`；`session.columns` 同样是本次使用的列快照。未作答的题目 `input_values=null`、`answered=false`，仍返回完整的 `fields_correct=false`、`field_points`、`fields_scored` 与按全局最后输入位置计算的 `earned_points`（因此较早的空白可能显示为扣分，末尾未完成项为 0）。
 
 ### POST `/api/practice/sessions/{uuid}/cancel`
 
@@ -261,6 +261,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 {
   "uuid": "…", "title": "周三擂台赛", "description": "…",
   "status": "draft | open | running | finished",
+  "visibility": "public | private",
   "join_code": "2GUA2KA7",
   "min_speed_cpm": 100, "min_accuracy": 0.5,
   "show_error_hints": null, "allow_answer_revision": null,
@@ -274,7 +275,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 }
 ```
 
-> 注意：`min_accuracy` 是 0–1 的小数（`0.5` 表示 50%），前端以百分比输入后转换为小数提交。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`，加入比赛必须提交邀请码。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。
+> 注意：`min_accuracy` 是 0–1 的小数（`0.5` 表示 50%），前端以百分比输入后转换为小数提交。`visibility=public` 的比赛显示在列表且可直接加入；`visibility=private` 的比赛不在未参加者的列表中显示，但创建者、管理员及已加入的参赛者仍可见。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`；私有比赛加入必须提交邀请码，公开比赛也可直接加入或凭邀请码加入。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。
 
 `my_participant`（未加入为 `null`）：
 
@@ -297,10 +298,10 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 需登录，任何用户都可以创建（每位用户最多 100 场，`MAX_COMPETITIONS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：
 
 ```json
-{ "title": "周三擂台赛", "description": "可选", "bank_uuid": "…", "min_speed_cpm": 100, "min_accuracy": 0.5, "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"], "show_error_hints": null, "allow_answer_revision": null }
+{ "title": "周三擂台赛", "description": "可选", "bank_uuid": "…", "visibility": "public", "min_speed_cpm": 100, "min_accuracy": 0.5, "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"], "show_error_hints": null, "allow_answer_revision": null }
 ```
 
-- `title` 1–80 字；`description` ≤500；必须选择一个可用的比赛套题（否则 `409 BANK_NOT_AVAILABLE`）。
+- `title` 1–80 字；`description` ≤500；必须选择一个可用的比赛套题（否则 `409 BANK_NOT_AVAILABLE`）。`visibility` 可选 `public`（默认，公开：列表可见且可直接加入）或 `private`（私有：未参加者列表不可见，仅能凭邀请码加入），其他值 `400 VALIDATION_ERROR`；`draft`/`open` 阶段可修改，开始后锁定。
 - `min_speed_cpm` 整数 0–30000（字符/分钟），缺省 0；`min_accuracy` 0–1 小数（`0.5` = 50%），缺省 0。低于任一阈值则有效得分 0、`raw_score` 保留。
 - `column_keys` 可选，省略即全选题库所有列，默认全选；显式提供时必须是该套题的非空、无重复 key 数组（否则 `400 VALIDATION_ERROR`）。服务端保存为有序的 `columns` 快照，之后同一比赛的所有参赛者都只使用这组列。
 - `show_error_hints` 可选，缺省/`null` 表示跟随参赛者个人偏好；`true`/`false` 为比赛级覆盖，必须是布尔值或 `null`（其他类型 `400 VALIDATION_ERROR`）。
@@ -309,7 +310,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### GET `/api/competitions?scope=all|mine|joined&page=&page_size=`
 
-需登录。`all`：全部非草稿比赛（另加管理员可见全部？草稿仅创建者/管理员可见）；`mine`：我创建的（含草稿）；`joined`：我参加的。返回分页列表，每项含 `is_creator`、`my_participant`、`creator`。
+需登录。`all`：全部非草稿比赛，其中私有比赛仅对创建者、管理员和已加入的参赛者显示（其他用户不可见，但已参加者仍可在此看到）；`mine`：我创建的全部（含草稿）；`joined`：我参加的全部（含已加入的私有比赛）。返回分页列表，每项含 `is_creator`、`my_participant`、`creator`、`visibility`。
 
 ### GET `/api/competitions/{uuid}`
 
@@ -335,13 +336,15 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/competitions/{uuid}/publish`
 
-仅创建者；`draft → open`。发布**不会**自动把创建者加入参赛者，创建者默认只主持；如需参赛，创建者需像其他用户一样通过 `POST /api/competitions/join` 凭邀请码主动加入。其他状态 `409 INVALID_STATUS`。响应 `{ "competition": {...} }`。
+仅创建者；`draft → open`。发布**不会**自动把创建者加入参赛者，创建者默认只主持；如需参赛，创建者需主动加入：公开比赛可直接加入，私有比赛需凭邀请码加入。其他状态 `409 INVALID_STATUS`。响应 `{ "competition": {...} }`。
 
 ### POST `/api/competitions/join`
 
-需登录，请求 `{ "code": "2GUA2KA7" }`（大小写不敏感）。邀请码无效或草稿不可见 `404 COMPETITION_NOT_FOUND`；非 `open` 状态 `409 COMPETITION_NOT_OPEN`。成功返回 `{ "competition": {...} }` 且当前用户成为参赛者（加入后不重复报名）。同一 IP 每 15 分钟最多 30 次邀请码尝试（`JOIN_CODE_FAILURE_LIMIT` / `JOIN_CODE_FAILURE_WINDOW_SECONDS` 可配置），失败尝试计入，成功加入会释放本次尝试，超出 `429 RATE_LIMITED` 并带 `Retry-After`。
+需登录，请求 `{ "code": "2GUA2KA7" }`（大小写不敏感）。公开与私有比赛均可凭邀请码加入。邀请码无效或草稿不可见 `404 COMPETITION_NOT_FOUND`；非 `open` 状态 `409 COMPETITION_NOT_OPEN`。成功返回 `{ "competition": {...} }` 且当前用户成为参赛者（加入后不重复报名）。同一 IP 每 15 分钟最多 30 次邀请码尝试（`JOIN_CODE_FAILURE_LIMIT` / `JOIN_CODE_FAILURE_WINDOW_SECONDS` 可配置），失败尝试计入，成功加入会释放本次尝试，超出 `429 RATE_LIMITED` 并带 `Retry-After`。
 
-> 仅支持凭邀请码加入；原先按比赛 uuid 直接加入的 `POST /api/competitions/{uuid}/join` 已移除（请求返回 404）。
+### POST `/api/competitions/{uuid}/join`
+
+需登录。公开且处于 `open` 的比赛可直接加入，无需邀请码；成功返回 `{ "competition": {...} }`。私有比赛返回 `403 INVITE_CODE_REQUIRED`（须使用上方的邀请码接口）；非 `open` 返回 `409 COMPETITION_NOT_OPEN`；不可见/草稿返回 `404 COMPETITION_NOT_FOUND`。已加入的同一用户再次调用不会重复报名。
 
 ### POST `/api/competitions/{uuid}/start`
 
@@ -359,7 +362,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 - `joined`：已加入未开始答题；`in_progress`：答题中（`session_uuid` 指向自己的 session）；`finished`：已提交；`abandoned`：未在比赛结束前提交。
 - `leaderboard` 是数组，每项为 participant 字段 + `user`（`uuid,username,nickname,branch`）+ 完赛者的 `rank`（从 1 开始）。排序：所有 `finished` 在前，依次按 `score` 降序、`speed_cpm` 降序、`accuracy` 降序、`duration_ms` 升序；其他状态排后、`rank` 为空。
-- 未达阈值的完赛者：`score=0`、`raw_score>0`、`threshold_met` 记录在 session 中。比赛 `accuracy` 与练习一致，按已作答单元格计算、未作答不计入；`speed_cpm` 用时由服务端计时。
+- 未达阈值的完赛者：`score=0`、`raw_score` 可为负、`threshold_met` 记录在 session 中。比赛 `accuracy` 与练习一致，按计分范围内的单元格（含错误或留空扣分项，不含最后一个非空输入之后的未完成项）计算；`speed_cpm` 用时由服务端计时。达到阈值时有效得分可以是负分。
 
 ---
 
@@ -431,6 +434,6 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 - 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用可重入锁，并在锁内刷新数据库状态，关闭并发状态转换与删除竞态窗口；普通练习创建/完成/取消用练习锁（锁顺序：比赛→练习），题库写操作用题库锁，管理员用户/最后管理员校验用管理员用户锁，配额检查与创建在同一把锁内；这些锁均为单进程线程锁，部署固定单 worker。
 - 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 按 `user_id` 撤回 WebSocket，快照复核版本；WS 每用户最多 4 个、全局最多 32 个（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限关闭码 4429。
 - 反向代理：`TRUSTED_PROXY_HOPS` 默认 0（不信任 `X-Forwarded-*`）；仅在可信 Nginx 等代理后用该变量设置层数，Werkzeug `ProxyFix` 会重写请求的 remote_addr/scheme/host，使限流与审计使用真实客户端 IP。限流器的预留/释放是原子操作并定期清理过期键。用户名统一转小写（大小写不敏感）。Origin 校验比较完整 `scheme://host[:port]` 而不是只比较 netloc。
-- `duration_ms` 由服务端按 `started_at` 计算；提交输入不限长度，错误/超长格按严格相等判错得 0 分，速度字符每格最多按目标非空白长度封顶；比赛与练习正确率统一使用已作答单元格数作分母。
+- `duration_ms` 由服务端按 `started_at` 计算；提交输入不限长度，错误/超长格按严格相等判错并扣除应得分值，速度字符每格最多按目标非空白长度封顶；比赛与练习正确率统一使用计分格数（正确+错误/留空）作分母。
 - 普通练习未完成会话可通过取消接口删除，取消不计入历史与统计；比赛答题不能取消，但可退出后继续。
 - 每个用户最多 10 个未完成练习（超时普通练习自动置为 `abandoned` 释放额度）、最多 5000 条练习记录（`MAX_ACTIVE_SESSIONS` / `MAX_SESSIONS_PER_USER` / `STALE_SESSION_HOURS` 可配置）。

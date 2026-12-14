@@ -87,8 +87,20 @@ watch(
 )
 
 function cellClass(a, index) {
-  if (!a.answered) return 'cell-empty'
+  if (!a.fields_scored?.[index]) return 'cell-empty'
   return a.fields_correct?.[index] ? 'cell-ok' : 'cell-bad'
+}
+
+function isBlankValue(value) {
+  return String(value ?? '').trim() === ''
+}
+
+function fieldResultText(a, index) {
+  if (!a.fields_scored?.[index]) return '未完成 · 0 分'
+  const points = formatScore(a.field_points?.[index] ?? 0)
+  if (a.fields_correct?.[index]) return `正确 +${points} 分`
+  const reason = isBlankValue(a.input_values?.[index]) ? '留空' : '错误'
+  return `${reason} -${points} 分`
 }
 </script>
 
@@ -121,7 +133,7 @@ function cellClass(a, index) {
               <th class="text-right">得分</th>
               <th class="text-right">正确率</th>
               <th class="text-right">速度(字符/分)</th>
-              <th class="text-right">正确 / 已答 / 总项数</th>
+              <th class="text-right">正确 / 计分项 / 总项数</th>
               <th class="text-right">用时</th>
               <th></th>
             </tr>
@@ -204,7 +216,7 @@ function cellClass(a, index) {
               <div class="value">{{ formatDuration(detail.duration_ms) }}</div>
             </div>
             <div class="stat-card">
-              <div class="label">正确 / 错误 / 未作答（项）</div>
+              <div class="label">正确 / 错误或留空 / 未完成（项）</div>
               <div class="value">
                 {{ detail.correct_count }} / {{ detail.wrong_count }} /
                 {{ detail.total_count - detail.answered_count }}
@@ -218,7 +230,7 @@ function cellClass(a, index) {
           <p class="score-rule muted">
             计分规则：每个输入项独立判定，按字符难度加权：
             <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
-            （空白不计分）；错误或未作答 0 分。
+            （空白不计分）。正确项得应得分值；错误或留空项扣相同分值（可扣成负分）；最后一个非空输入之后尚未完成的内容记 0 分（不加不扣）。
           </p>
           <div class="question-preview">
             <div class="table-wrap">
@@ -247,19 +259,14 @@ function cellClass(a, index) {
                       class="num detail-value"
                       :class="cellClass(a, index)"
                     >
-                      <template v-if="!a.answered">
+                      <template v-if="!a.answered && !a.fields_scored?.[index]">
                         <span class="muted">—</span>
-                        <small class="cell-result">未作答 · 0 分</small>
                       </template>
                       <template v-else>
-                        <span class="cell-value">{{ a.input_values?.[index] || '（空）' }}</span>
-                        <small class="cell-result">
-                          {{
-                            a.fields_correct?.[index]
-                              ? `正确 +${formatScore(a.earned_points?.[index] ?? 0)} 分`
-                              : '错误 · 0 分'
-                          }}
-                        </small>
+                        <span class="cell-value">
+                          {{ !isBlankValue(a.input_values?.[index]) ? a.input_values[index] : '（空）' }}
+                        </span>
+                        <small class="cell-result">{{ fieldResultText(a, index) }}</small>
                       </template>
                     </td>
                     <td class="num text-right">{{ a.elapsed_ms != null ? formatDuration(a.elapsed_ms) : '—' }}</td>

@@ -25,6 +25,7 @@ const minAccuracyPercent = ref(0)
 const selectedColumnKeys = ref([])
 const hintMode = ref('inherit')
 const revisionMode = ref('inherit')
+const visibility = ref('public')
 
 const selectedSet = computed(() => sets.value.find((s) => s.uuid === bankUuid.value) || null)
 
@@ -85,6 +86,7 @@ async function load() {
           : c.allow_answer_revision
             ? 'true'
             : 'false'
+      visibility.value = c.visibility === 'private' ? 'private' : 'public'
       const available = (sets.value.find((s) => s.uuid === bankUuid.value)?.columns || []).map(
         (col) => col.key
       )
@@ -110,6 +112,7 @@ function payload() {
     show_error_hints: hintMode.value === 'inherit' ? null : hintMode.value === 'true',
     allow_answer_revision:
       revisionMode.value === 'inherit' ? null : revisionMode.value === 'true',
+    visibility: visibility.value,
   }
 }
 
@@ -155,7 +158,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>{{ isEdit ? '编辑比赛' : '新建比赛' }}</h1>
-        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），并可设置是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好），低于最低录入速度或最低正确率时，本次比赛得分记为 0 分。</p>
+        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），设置公开或私有、是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好），低于最低录入速度或最低正确率时，本次比赛得分记为 0 分。</p>
       </div>
     </div>
 
@@ -218,6 +221,17 @@ onMounted(load)
       </div>
 
       <div class="form-row">
+        <label class="form-label" for="comp-visibility">公开范围</label>
+        <select id="comp-visibility" v-model="visibility" class="select" style="max-width: 520px">
+          <option value="public">公开（显示在比赛列表，可直接加入，无需邀请码）</option>
+          <option value="private">私有（仅创建者、管理员和已加入者在列表可见，需邀请码加入）</option>
+        </select>
+        <div class="form-hint">
+          私有比赛不会出现在未参加者的比赛列表中，但已加入的参赛者仍能在「全部比赛」和「我参加的」中看到；创建者始终能在「我创建的」中管理。公开比赛仍可使用邀请码加入。比赛开始后该设置锁定。
+        </div>
+      </div>
+
+      <div class="form-row">
         <label class="form-label" for="comp-hints">错误项提示</label>
         <select id="comp-hints" v-model="hintMode" class="select" style="max-width: 520px">
           <option value="inherit">跟随参赛者个人偏好（默认）</option>
@@ -237,7 +251,7 @@ onMounted(load)
           <option value="false">提交后不可修改（覆盖个人设置）</option>
         </select>
         <div class="form-hint">
-          允许时，参赛者可通过已完成题目旁的「修改」返回并重新编辑该行，再提交保存；不允许时每行提交后不能再改。比赛开始后该设置锁定。
+          允许时，参赛者可点击已完成题目的题号返回并重新编辑该行，再提交保存；不允许时每行提交后不能再改。比赛开始后该设置锁定。
         </div>
       </div>
 

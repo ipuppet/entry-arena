@@ -19,7 +19,7 @@ import threading
 from contextlib import contextmanager
 
 from flask import current_app
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm.exc import ObjectDeletedError
 
@@ -91,6 +91,12 @@ def _clean_min_accuracy(value) -> float:
     if value < 0 or value > 1:
         raise ApiError("VALIDATION_ERROR", "最低正确率必须是 0–1 之间的小数（如 0.9 表示 90%）", 400)
     return round(value, 4)
+
+
+def _clean_visibility(value) -> str:
+    if value not in ("public", "private"):
+        raise ApiError("VALIDATION_ERROR", "visibility 只能是 public 或 private", 400)
+    return value
 
 
 def _clean_join_code(value) -> str:
@@ -269,6 +275,24 @@ def list_competitions(user: User, scope: str, page: int, page_size: int) -> dict
         ).where(CompetitionParticipant.user_id == user.id)
     else:
         stmt = stmt.where(Competition.status != "draft")
+        if not user.is_admin:
+            joined_this_competition = (
+                select(CompetitionParticipant.id)
+                .where(
+                    CompetitionParticipant.competition_id == Competition.id,
+                    CompetitionParticipant.user_id == user.id,
+                )
+                .exists()
+            )
+            # Private competitions are hidden from non-participants.  Creators
+            # keep seeing their own rooms; participants keep them in the list.
+            stmt = stmt.where(
+                or_(
+                    Competition.visibility == "public",
+                    Competition.creator_id == user.id,
+                    joined_this_competition,
+                )
+            )
     stmt = stmt.order_by(Competition.created_at.desc(), Competition.id.desc())
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.session.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
@@ -313,6 +337,7 @@ def _create_competition_locked(user: User, data: dict) -> Competition:
         bank_id=bank.id,
         bank_name=bank.name,
         status="draft",
+        visibility=_clean_visibility(data.get("visibility", "public")),
         join_code=_generate_join_code(),
         columns=columns,
         min_speed_cpm=_clean_min_speed(data.get("min_speed_cpm")),
@@ -342,6 +367,8 @@ def _update_competition_locked(comp: Competition, user: User, data: dict) -> Com
         comp.title = _clean_title(data["title"])
     if "description" in data:
         comp.description = _clean_description(data["description"])
+    if "visibility" in data:
+        comp.visibility = _clean_visibility(data["visibility"])
     if "min_speed_cpm" in data:
         comp.min_speed_cpm = _clean_min_speed(data["min_speed_cpm"])
     if "min_accuracy" in data:
@@ -425,6 +452,16 @@ def _join_competition_locked(comp: Competition, user: User) -> CompetitionPartic
         if participant is None:
             raise ApiError("JOIN_FAILED", "加入比赛失败，请重试", 409)
     return participant
+
+
+def join_public_competition(comp: Competition, user: User) -> CompetitionParticipant:
+    with competition_guard():
+        _refresh_competition_or_404(comp)
+        if comp.visibility != "public":
+            raise ApiError(
+                "INVITE_CODE_REQUIRED", "该比赛为私有比赛，请使用邀请码加入", 403
+            )
+        return _join_competition_locked(comp, user)
 
 
 def join_by_code(user: User, code) -> Competition:

@@ -31,6 +31,9 @@ class Competition(db.Model):
     # Columns the creator chose for this competition (all by default).
     columns = db.Column(db.JSON, nullable=False, default=list)
     status = db.Column(db.String(16), nullable=False, default="draft")
+    # Public competitions are listed and can be joined directly; private ones
+    # stay out of other users' lists and require the invite code.
+    visibility = db.Column(db.String(16), nullable=False, default="public")
     join_code = db.Column(db.String(12), unique=True, nullable=False, index=True)
     # Thresholds: below either one the effective score is 0.
     min_speed_cpm = db.Column(db.Integer, nullable=False, default=0)
@@ -72,6 +75,7 @@ class Competition(db.Model):
             "title": self.title,
             "description": self.description or "",
             "status": self.status,
+            "visibility": self.visibility,
             # Callers decide who may see the invite code.  It defaults to hidden
             # so a new serialization site cannot accidentally leak it.
             "join_code": self.join_code if include_join_code else None,

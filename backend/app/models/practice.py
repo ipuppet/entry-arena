@@ -131,7 +131,25 @@ class PracticeSession(db.Model):
                 "username": self.user.username,
             }
         if include_answers:
-            data["answers"] = [a.to_dict() for a in sorted(self.answers, key=lambda a: a.seq)]
+            ordered_answers = sorted(self.answers, key=lambda answer: answer.seq)
+            scoring_results: list[dict] = []
+            for answer in ordered_answers:
+                targets = list(answer.target_values or [])
+                inputs = (
+                    list(answer.input_values)
+                    if answer.input_values is not None
+                    else [""] * len(targets)
+                )
+                scoring_results.append(
+                    scoring.evaluate(answer.seq, targets, inputs, answer.elapsed_ms)
+                )
+            by_seq = {
+                result["seq"]: result
+                for result in scoring.apply_attempt_scope(scoring_results)
+            }
+            data["answers"] = [
+                answer.to_dict(by_seq[answer.seq]) for answer in ordered_answers
+            ]
         return data
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -164,26 +182,25 @@ class PracticeAnswer(db.Model):
 
     session = db.relationship("PracticeSession", back_populates="answers")
 
-    def to_dict(self) -> dict:
+    def to_dict(self, scoring_result: dict | None = None) -> dict:
         targets = list(self.target_values or [])
         inputs = list(self.input_values) if self.input_values is not None else None
-        fields_correct = (
-            [index < len(inputs) and inputs[index] == target for index, target in enumerate(targets)]
-            if inputs is not None
-            else []
-        )
-        field_points = [scoring.cell_points(target) for target in targets]
-        earned_points = [
-            points if correct else 0
-            for points, correct in zip(field_points, fields_correct)
-        ]
+        if scoring_result is None:
+            # Standalone use treats this row as the whole attempt.  Session
+            # serialization passes the shared result after applying the global
+            # last-entered cutoff.
+            raw_inputs = inputs if inputs is not None else [""] * len(targets)
+            scoring_result = scoring.evaluate(
+                self.seq, targets, raw_inputs, self.elapsed_ms
+            )
         return {
             "seq": self.seq,
             "target_values": targets,
             "input_values": inputs,
             "elapsed_ms": self.elapsed_ms,
             "answered": inputs is not None,
-            "fields_correct": fields_correct,
-            "field_points": field_points,
-            "earned_points": earned_points,
+            "fields_correct": list(scoring_result.get("fields_correct") or []),
+            "field_points": list(scoring_result.get("field_points") or []),
+            "fields_scored": list(scoring_result.get("fields_scored") or []),
+            "earned_points": list(scoring_result.get("earned_points") or []),
         }

@@ -195,7 +195,7 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     assert session["wrong_count"] == 1
     assert session["answered_count"] == 4
     assert session["total_count"] == 4
-    assert session["raw_score"] == 9.8
+    assert session["raw_score"] == 7.4
     assert session["accuracy"] == 0.75
     assert session["total_chars"] == 15
     assert session["speed_cpm"] == 15
@@ -206,7 +206,7 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     assert session["answers"][0]["field_points"] == [2.8, 4.2]
     assert session["answers"][0]["earned_points"] == [2.8, 4.2]
     assert session["answers"][1]["field_points"] == [2.8, 2.4]
-    assert session["answers"][1]["earned_points"] == [2.8, 0]
+    assert session["answers"][1]["earned_points"] == [2.8, -2.4]
     assert "is_correct" not in session["answers"][0]
 
     assert alice.delete(f"/api/banks/{bank['uuid']}").status_code == 200
@@ -297,7 +297,7 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四").
     assert alice_result["correct_count"] == 3
     assert alice_result["wrong_count"] == 1
-    assert alice_result["raw_score"] == 9.8
+    assert alice_result["raw_score"] == 7.4
     assert alice_result["accuracy"] == 0.75
     assert alice_result["threshold_met"] is False
     assert alice_result["score"] == 0
@@ -394,8 +394,8 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert answer["input_values"] == inputs
     assert answer["target_values"] == ["张三", "11010119900307651X", "000123", "1250.50"]
     assert answer["fields_correct"] == [False, False, False, True]
-    assert answer["earned_points"] == [0, 0, 0, 4.2]
-    assert result["raw_score"] == 4.2
+    assert answer["earned_points"] == [-2.8, -11.1, -3.6, 4.2]
+    assert result["raw_score"] == -13.3
     assert result["correct_count"] == 1
     assert result["wrong_count"] == 3
     assert result["answered_count"] == 4
@@ -425,10 +425,122 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     result = response.get_json()["session"]
     assert result["answers"][0]["input_values"] == [too_long]
     assert result["answers"][0]["fields_correct"] == [False]
-    assert result["answers"][0]["earned_points"] == [0]
-    assert result["raw_score"] == 0
-    assert result["score"] == 0
+    assert result["answers"][0]["earned_points"] == [-4.2]
+    assert result["raw_score"] == -4.2
+    assert result["score"] == -4.2
     assert result["total_chars"] == 7
+
+
+def test_signed_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user)
+    keys = _keys(bank)
+
+    # A wrong cell deducts its full value.  The blank after it is trailing
+    # unfinished content and adds neither deduction nor score.
+    started = alice.post(
+        "/api/practice/sessions",
+        json={"bank_uuid": bank["uuid"], "column_keys": [keys["姓名"], keys["证件号码"]]},
+    ).get_json()
+    session_uuid = started["session"]["uuid"]
+    _age_session(app, session_uuid, 60000)
+    response = alice.post(
+        f"/api/practice/sessions/{session_uuid}/finish",
+        json={"answers": [{"seq": 1, "inputs": ["错误", ""]}]},
+    )
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()["session"]
+    assert result["raw_score"] == -2.8
+    assert result["score"] == -2.8
+    assert result["correct_count"] == 0
+    assert result["wrong_count"] == 1
+    assert result["answered_count"] == 1
+    assert result["accuracy"] == 0.0
+    assert result["answers"][0]["fields_correct"] == [False, False]
+    assert result["answers"][0]["fields_scored"] == [True, False]
+    assert result["answers"][0]["earned_points"] == [-2.8, 0]
+    # The unattempted second row is entirely outside the scoring scope.
+    assert result["answers"][1]["fields_scored"] == [False, False]
+    assert result["answers"][1]["earned_points"] == [0, 0]
+    assert "is_correct" not in result["answers"][0]
+
+    # A blank before later entered content is in scope and deducts; correct
+    # cells still earn.  "张三" is 2.8, the remaining three cells are 18.9.
+    started = alice.post(
+        "/api/practice/sessions",
+        json={"bank_uuid": bank["uuid"], "column_keys": [keys["姓名"], keys["证件号码"], keys["账号"], keys["金额"]]},
+    ).get_json()
+    gap_uuid = started["session"]["uuid"]
+    _age_session(app, gap_uuid, 60000)
+    response = alice.post(
+        f"/api/practice/sessions/{gap_uuid}/finish",
+        json={"answers": [{"seq": 1, "inputs": ["", "11010119900307651X", "000123", "1250.50"]}]},
+    )
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()["session"]
+    assert result["answers"][0]["fields_scored"] == [True, True, True, True]
+    assert result["answers"][0]["earned_points"] == [-2.8, 11.1, 3.6, 4.2]
+    assert result["raw_score"] == 16.1
+    assert result["correct_count"] == 3
+    assert result["wrong_count"] == 1
+    assert result["answered_count"] == 4
+    assert result["accuracy"] == 0.75
+
+
+def test_competition_visibility_public_join_and_private_hiding(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user, as_set=True)
+    bob = app.test_client()
+    register(bob, "bob")
+    charlie = app.test_client()
+    register(charlie, "charlie")
+
+    bad = alice.post(
+        "/api/competitions",
+        json={"title": "非法可见性", "bank_uuid": bank["uuid"], "visibility": "hidden"},
+    )
+    assert bad.status_code == 400
+
+    response = alice.post(
+        "/api/competitions",
+        json={"title": "公开比赛", "bank_uuid": bank["uuid"]},
+    )
+    assert response.status_code == 201, response.get_json()
+    comp = response.get_json()["competition"]
+    comp_uuid = comp["uuid"]
+    assert comp["visibility"] == "public"
+    assert alice.post(f"/api/competitions/{comp_uuid}/publish").status_code == 200
+
+    # Public competitions are listed and can be joined without an invite code.
+    listed = bob.get("/api/competitions?scope=all").get_json()["items"]
+    assert [item["uuid"] for item in listed] == [comp_uuid]
+    assert listed[0]["join_code"] is None
+    assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["join_code"] is None
+    joined = bob.post(f"/api/competitions/{comp_uuid}/join")
+    assert joined.status_code == 200, joined.get_json()
+    assert joined.get_json()["competition"]["my_participant"]["status"] == "joined"
+
+    # Switching to private hides it from non-participants, while the creator
+    # and an already-joined participant keep seeing it in their lists.
+    updated = alice.put(f"/api/competitions/{comp_uuid}", json={"visibility": "private"})
+    assert updated.status_code == 200, updated.get_json()
+    assert updated.get_json()["competition"]["visibility"] == "private"
+    alice_items = alice.get("/api/competitions?scope=all").get_json()["items"]
+    assert [item["uuid"] for item in alice_items] == [comp_uuid]
+    bob_items = bob.get("/api/competitions?scope=all").get_json()["items"]
+    assert [item["uuid"] for item in bob_items] == [comp_uuid]
+    assert bob.get("/api/competitions?scope=joined").get_json()["items"][0]["uuid"] == comp_uuid
+    assert charlie.get("/api/competitions?scope=all").get_json()["items"] == []
+    assert charlie.get("/api/competitions?scope=joined").get_json()["items"] == []
+
+    # A private competition requires the invite code for direct joins.
+    refused = charlie.post(f"/api/competitions/{comp_uuid}/join")
+    assert refused.status_code == 403
+    assert refused.get_json()["error"]["code"] == "INVITE_CODE_REQUIRED"
+    assert charlie.post("/api/competitions/join", json={"code": "WRONGCODE"}).status_code == 404
+    joined = charlie.post("/api/competitions/join", json={"code": comp["join_code"]})
+    assert joined.status_code == 200, joined.get_json()
+    assert [item["uuid"] for item in charlie.get("/api/competitions?scope=all").get_json()["items"]] == [
+        comp_uuid
+    ]
 
 
 def test_error_hint_preference_and_competition_override(app, make_user):

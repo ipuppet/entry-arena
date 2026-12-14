@@ -29,6 +29,8 @@ const cancelling = ref(false)
 const fieldEls = {}
 let timerId = null
 let questionStart = Date.now()
+// The partially typed next row, kept aside while an earlier row is edited.
+let draftBeforeEdit = null
 
 const elapsedMs = computed(() => {
   if (result.value) return result.value.duration_ms
@@ -93,7 +95,7 @@ const allowRevision = computed(() => {
 })
 
 const tableStyle = computed(() => ({
-  minWidth: `${52 + columns.value.length * 2 * 190}px`,
+  minWidth: `${58 + columns.value.length * 2 * 190}px`,
 }))
 
 function setFieldInput(index, el) {
@@ -117,6 +119,7 @@ function resetCurrent() {
 }
 
 async function loadSession(uuid) {
+  draftBeforeEdit = null
   resetCurrent()
   questionStart = Date.now()
   try {
@@ -158,9 +161,12 @@ function onEnter(index) {
   commitCurrent()
   if (wasEditing) {
     // Saving an edit returns to normal answering instead of auto-finishing
-    // when every row was already answered.
-    resetCurrent()
-    focusField(0)
+    // when every row was already answered.  The currentSeq watcher restores
+    // the untouched draft for the next row (when there is one).
+    if (practice.currentSeq === null) {
+      resetCurrent()
+      focusField(0)
+    }
     return
   }
   if (practice.currentSeq === null) {
@@ -175,14 +181,25 @@ function onEnter(index) {
 function beginEditRow(seq) {
   if (!allowRevision.value || submitting.value || result.value) return
   if (!(seq in practice.entries)) return
+  if (practice.editingSeq === null && practice.currentSeq !== null) {
+    // Switching to an earlier answered row changes currentSeq.  Remember the
+    // next row's in-progress inputs so the watcher does not clear them.
+    draftBeforeEdit = {
+      seq: practice.currentSeq,
+      values: [...currentValues.value],
+      activeField: activeField.value,
+    }
+  }
   practice.beginEdit(seq)
 }
 
 function cancelEditRow() {
   if (practice.editingSeq === null) return
   practice.cancelEdit()
-  resetCurrent()
-  focusField(0)
+  if (practice.currentSeq === null) {
+    resetCurrent()
+    focusField(0)
+  }
 }
 
 async function finish(manual = true) {
@@ -197,7 +214,12 @@ async function finish(manual = true) {
   }
   if (manual && practice.answeredCount < practice.total) {
     const left = practice.total - practice.answeredCount
-    if (!window.confirm(`还有 ${left} 题未作答，未作答项不计入正确率（正确率按已作答项计算）。确定结束并提交吗？`)) return
+    if (
+      !window.confirm(
+        `还有 ${left} 题未作答。结束前最后输入项之后的内容记 0 分；此前已填错的项和留空项按应得分值扣分。确定结束并提交吗？`
+      )
+    )
+      return
   }
   submitting.value = true
   try {
@@ -263,9 +285,25 @@ async function practiceAgain() {
   }
 }
 
+function fieldScored(a, index) {
+  return !!a.fields_scored?.[index]
+}
+
+function isBlankValue(value) {
+  return String(value ?? '').trim() === ''
+}
+
 function cellResultClass(a, index) {
-  if (!a.answered) return ''
+  if (!fieldScored(a, index)) return ''
   return a.fields_correct?.[index] ? 'cell-ok' : 'cell-bad'
+}
+
+function cellResultText(a, index) {
+  if (!fieldScored(a, index)) return '未完成 · 0 分'
+  const points = formatScore(a.field_points?.[index] ?? 0)
+  if (a.fields_correct?.[index]) return `正确 +${points} 分`
+  const reason = isBlankValue(a.input_values?.[index]) ? '留空' : '错误'
+  return `${reason} · -${points} 分`
 }
 
 let stopRouteWatch = null
@@ -303,11 +341,22 @@ watch(
           (_, index) => saved[index] ?? ''
         )
         activeField.value = 0
+      } else if (draftBeforeEdit && draftBeforeEdit.seq === seq) {
+        const draft = draftBeforeEdit
+        draftBeforeEdit = null
+        currentValues.value = Array.from(
+          { length: columns.value.length },
+          (_, index) => draft.values[index] ?? ''
+        )
+        activeField.value = Math.min(
+          Math.max(0, draft.activeField ?? 0),
+          Math.max(0, columns.value.length - 1)
+        )
       } else {
         resetCurrent()
       }
       questionStart = Date.now()
-      focusField(0)
+      focusField(practice.editingSeq === seq ? 0 : activeField.value)
     }
   }
 )
@@ -362,11 +411,11 @@ watch(
             <div class="value">{{ result.total_count }}</div>
           </div>
           <div class="stat-card">
-            <div class="label">已作答项</div>
+            <div class="label">计分项</div>
             <div class="value">{{ result.answered_count }}</div>
           </div>
           <div class="stat-card">
-            <div class="label">正确 / 错误（项）</div>
+            <div class="label">正确 / 错误或留空（项）</div>
             <div class="value">{{ result.correct_count }} / {{ result.wrong_count }}</div>
           </div>
         </div>
@@ -401,16 +450,14 @@ watch(
                     class="num result-input"
                     :class="cellResultClass(a, index)"
                   >
-                    <template v-if="!a.answered">—</template>
+                    <template v-if="!a.answered && !fieldScored(a, index)">
+                      <span class="muted">—</span>
+                    </template>
                     <template v-else>
-                      <span class="done-input">{{ a.input_values?.[index] || '（空）' }}</span>
-                      <small class="cell-points">
-                        {{
-                          a.fields_correct?.[index]
-                            ? `+${formatScore(a.earned_points?.[index] ?? 0)} 分`
-                            : '错误 · 0 分'
-                        }}
-                      </small>
+                      <span class="done-input">
+                        {{ !isBlankValue(a.input_values?.[index]) ? a.input_values[index] : '（空）' }}
+                      </span>
+                      <small class="cell-points">{{ cellResultText(a, index) }}</small>
                     </template>
                   </td>
                   <td class="num text-right">
@@ -423,7 +470,7 @@ watch(
           <p class="answer-rule muted">
             每个输入项独立判定：按字符难度加权计分，
             <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
-            （空白不计分）；错误或未作答得 0 分。
+            （空白不计分）。正确项得应得分值；错误或留空项扣相同的分值，可以扣成负分；最后一个非空输入之后尚未完成的内容记 0 分（不加不扣）。
           </p>
         </div>
 
@@ -533,25 +580,27 @@ watch(
                 :data-seq="q.seq"
               >
                 <td class="col-seq seq-no">
-                  <span>{{ q.seq }}</span>
                   <button
                     v-if="allowRevision && q.seq in entries && practice.currentSeq !== q.seq"
-                    class="edit-row-btn"
+                    class="seq-action"
                     type="button"
-                    title="返回修改这一行并重新提交"
+                    :title="`点击修改第 ${q.seq} 题`"
+                    :aria-label="`修改第 ${q.seq} 题`"
                     @click="beginEditRow(q.seq)"
                   >
-                    修改
+                    {{ q.seq }}
                   </button>
                   <button
                     v-else-if="practice.editingSeq === q.seq"
-                    class="edit-row-btn"
+                    class="seq-action seq-cancel"
                     type="button"
-                    title="放弃本次修改，保留原来的答案"
+                    title="取消修改，保留原来的答案"
+                    :aria-label="`取消修改第 ${q.seq} 题`"
                     @click="cancelEditRow"
                   >
                     取消
                   </button>
+                  <span v-else>{{ q.seq }}</span>
                 </td>
                 <td
                   v-for="(col, index) in columns"
@@ -609,9 +658,9 @@ watch(
           <kbd>{{ col.header }}</kbd><template v-if="index < columns.length - 1"> → </template>
         </template>
          ：按 <kbd>Enter</kbd> 依次跳到下一列，在最后一列按 <kbd>Enter</kbd> 提交本行并进入下一行。
-        每个输入项独立评分，按字符难度加权计分（数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分，空白不计分），错误或未作答得 0 分；开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
+        每个输入项独立评分，按字符难度加权计分（数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分，空白不计分）：正确项得应得分值，错误或留空项扣相同分值（可扣成负分）；从最后一个非空输入之后开始，后续未完成的内容记 0 分（不加不扣）。开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
         <template v-if="allowRevision">
-          当前允许退回修改：点击已完成题目旁的「修改」可重新编辑该行，按 <kbd>Enter</kbd> 保存后按新输入重新计分。
+          当前允许退回修改：点击已完成题目的题号即可重新编辑该行，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
         </template>
         <template v-else>
           当前不允许退回修改：每行提交后不能再编辑。
@@ -619,7 +668,7 @@ watch(
         <template v-if="!showErrorHints">
           当前已关闭错误项提示：完成的行不显示对错颜色，提交后仍会正常计分并可在结果页查看明细。
         </template>
-        输入超过目标长度也可以提交，但该项按错误处理得 0 分。
+        输入超过目标长度也可以提交，但该项按错误处理并扣除应得分值。
       </p>
     </template>
 
@@ -737,30 +786,57 @@ watch(
 }
 
 .col-seq-col {
-  width: 52px;
+  width: 58px;
+}
+
+.practice-table th.col-seq {
+  text-align: center;
 }
 
 .seq-no {
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 0.8rem;
+  text-align: center;
 }
 
-.edit-row-btn {
-  display: block;
-  margin-top: 4px;
-  padding: 1px 6px;
-  font-size: 0.72rem;
-  line-height: 1.5;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: #fff;
+.seq-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   color: var(--primary-dark, var(--primary));
+  font: inherit;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.edit-row-btn:hover {
-  border-color: var(--primary);
+.seq-action:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary-soft);
+}
+
+.seq-action:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.seq-cancel {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.seq-cancel:hover {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--border);
 }
 
 .target-num {

@@ -276,7 +276,7 @@ def _finish_session_locked(
 
     answers_by_seq = {answer.seq: answer for answer in session.answers}
     seen: set[int] = set()
-    results: list[dict] = []
+    submitted: dict[int, tuple[list[str], int | None]] = {}
     for item in raw_answers:
         if not isinstance(item, dict):
             raise ApiError("VALIDATION_ERROR", "answers 的每一项必须是对象", 400)
@@ -296,10 +296,18 @@ def _finish_session_locked(
             # Per-question timing is informational and cannot exceed the
             # server-measured session duration.
             elapsed = min(elapsed, duration_ms)
-        result = scoring.evaluate(seq, targets, inputs, elapsed)
-        results.append(result)
+        submitted[seq] = (inputs, elapsed)
         answer.input_values = inputs
         answer.elapsed_ms = elapsed
+
+    # Score the whole attempt in row order.  Unsubmitted rows are included as
+    # blank placeholders so missing earlier cells can be deducted, while cells
+    # after the final entered content are left unfinished (0 points).
+    results: list[dict] = []
+    for answer in sorted(session.answers, key=lambda row: row.seq):
+        targets = list(answer.target_values or [])
+        inputs, elapsed = submitted.get(answer.seq, ([""] * len(targets), None))
+        results.append(scoring.evaluate(answer.seq, targets, inputs, elapsed))
 
     # Scoring and statistics are per cell, so compute the total from the
     # snapshotted rows and selected columns.

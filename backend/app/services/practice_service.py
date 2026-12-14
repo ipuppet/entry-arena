@@ -108,8 +108,8 @@ def create_session(
     ]
 
     if preview:
-        if not (user.is_admin or bank.owner_id == user.id):
-            raise ApiError("FORBIDDEN", "只有创建者可以预览未通过的题库", 403)
+        # Public approved banks are visible to everyone and may be previewed
+        # without creating a scored session; owners/admins may preview any.
         return {
             "preview": True,
             "bank": bank.to_dict(include_owner=True),
@@ -442,7 +442,7 @@ def stats_for(user: User, recent: int = 5) -> dict:
         "total_correct": int(totals[1] or 0),
         "avg_score": round(float(totals[2] or 0.0), 2),
         "avg_accuracy": round(float(totals[3] or 0.0), 4),
-        "best_score": int(totals[4] or 0),
+        "best_score": round(float(totals[4] or 0.0), 1),
         "avg_speed_cpm": round(float(totals[5] or 0.0), 1),
         "recent": [session.to_dict() for session in recent_rows],
     }

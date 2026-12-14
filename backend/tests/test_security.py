@@ -62,6 +62,9 @@ def _start_competition(alice, bank, *, min_speed=0, min_accuracy=0.0, start=True
     comp = response.get_json()["competition"]
     assert alice.post(f"/api/competitions/{comp['uuid']}/publish").status_code == 200
     if start:
+        assert alice.post(
+            "/api/competitions/join", json={"code": comp["join_code"]}
+        ).status_code == 200
         assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
     return comp
 
@@ -228,6 +231,11 @@ def test_bank_quota_and_live_competition_protection(app, make_user):
     comp = _start_competition(alice, bank)
     assert alice.delete(f"/api/banks/{bank['uuid']}").status_code == 409
     assert alice.post(f"/api/banks/{bank['uuid']}/withdraw").status_code == 409
+    live_visibility = alice.put(
+        f"/api/banks/{bank['uuid']}", json={"visibility": "private"}
+    )
+    assert live_visibility.status_code == 409
+    assert live_visibility.get_json()["error"]["code"] == "BANK_IN_USE"
     assert admin.patch(
         f"/api/admin/banks/{bank['uuid']}/competition-set",
         json={"is_competition_set": False},
@@ -243,6 +251,9 @@ def test_bank_quota_and_live_competition_protection(app, make_user):
         "/api/competitions", json={"title": "超配额", "bank_uuid": bank["uuid"]}
     ).status_code == 429
     assert alice.post(f"/api/competitions/{comp['uuid']}/finish").status_code == 200
+    assert alice.put(
+        f"/api/banks/{bank['uuid']}", json={"visibility": "private"}
+    ).status_code == 200
 
 
 def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
@@ -292,8 +303,8 @@ def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
     result = bad.get_json()["session"]
     assert result["answers"][0]["input_values"] == ["张" * 30, "123"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert result["answers"][0]["earned_points"] == [0, 18]
-    assert result["raw_score"] == 18
+    assert result["answers"][0]["earned_points"] == [0, 1.8]
+    assert result["raw_score"] == 1.8
     assert result["correct_count"] == 1
     assert result["wrong_count"] == 1
     assert result["accuracy"] == 0.5
@@ -335,6 +346,7 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert blocked.headers.get("Retry-After")
     app.extensions["rate_limiter"].clear()
     assert bob.post("/api/competitions/join", json={"code": code}).status_code == 200
+    assert alice.post("/api/competitions/join", json={"code": code}).status_code == 200
     assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
 
     started = bob.post(f"/api/competitions/{comp_uuid}/sessions").get_json()
@@ -355,8 +367,8 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["answered_count"] == 2
     assert result["accuracy"] == 1.0
     assert result["threshold_met"] is True
-    assert result["score"] == 46
-    assert result["raw_score"] == 46
+    assert result["score"] == 4.6
+    assert result["raw_score"] == 4.6
     assert result["duration_ms"] >= 59000
 
     # An overlong wrong cell can still be submitted; it scores 0 and the
@@ -372,8 +384,8 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert bad.status_code == 200, bad.get_json()
     result = bad.get_json()["session"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert result["answers"][0]["earned_points"] == [0, 18]
-    assert result["raw_score"] == 18
+    assert result["answers"][0]["earned_points"] == [0, 1.8]
+    assert result["raw_score"] == 1.8
     assert result["accuracy"] == 0.5
     assert result["threshold_met"] is False
     assert result["score"] == 0

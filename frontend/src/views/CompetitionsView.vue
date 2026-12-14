@@ -8,6 +8,7 @@ import {
   competitionStatusLabel,
   formatAccuracy,
   formatDateTime,
+  formatScore,
   participantStatusLabel,
 } from '../utils/format'
 
@@ -95,7 +96,7 @@ onMounted(load)
       <div class="join-row">
         <div>
           <strong>通过邀请码加入</strong>
-          <div class="muted small">只有「报名中」的比赛可以加入；创建者发布后自动参赛。</div>
+          <div class="muted small">只有「报名中」的比赛可以加入；创建者默认不参赛，如需参赛也要凭邀请码加入。</div>
         </div>
         <form class="join-form" @submit.prevent="joinByCode">
           <input
@@ -175,7 +176,7 @@ onMounted(load)
                     {{ participantStatusLabel(c.my_participant.status) }}
                   </span>
                   <div v-if="c.my_participant.status === 'finished'" class="small muted">
-                    {{ c.my_participant.score }} 分
+                    {{ formatScore(c.my_participant.score) }} 分
                   </div>
                 </template>
                 <span v-else class="muted small">未加入</span>

@@ -8,7 +8,7 @@
 - 管理员不能修改自己的角色或禁用自己，系统始终保留至少一名可用管理员；首个管理员由 CLI 创建。
 - 不可见资源统一返回 404；可见但无操作权限返回 403；练习提交仅允许本人。
 - 登录失败、注册、邀请码、修改密码的当前密码校验使用进程内滑动窗口限流（429 + `Retry-After`）；限流器以 `try_reserve` 原子预留、成功后可 `release`，并定期清理过期键防止内存增长；不存在的用户名也执行一次密码哈希，降低时序枚举差异。
-- 用户可凭当前密码修改密码；管理员可重置任意用户密码，均只存哈希。用户名统一按小写保存与查询（不区分大小写）。用户名/密码错误与管理员操作不记录敏感明文。用户可通过 `PATCH /api/auth/preferences` 更新 `show_error_hints`，控制答题过程中是否即时标红错误单元格。
+- 用户可凭当前密码修改密码；管理员可重置任意用户密码，均只存哈希。用户名统一按小写保存与查询（不区分大小写）。用户名/密码错误与管理员操作不记录敏感明文。用户可通过 `PATCH /api/auth/preferences` 更新 `show_error_hints`（控制答题过程中是否即时标红错误单元格）与 `allow_answer_revision`（控制普通练习中是否允许退回修改已提交的题目），两者均为用户个人偏好。
 - 修改类 API 和 WebSocket 握手校验完整 `Origin`（协议+主机+端口；同源或 `FRONTEND_ORIGINS`，`CSRF_TRUSTED_ORIGINS` 为兼容别名），所有 API 响应附加 CSP、`X-Frame-Options`、`nosniff`、`Referrer-Policy`、`Permissions-Policy`；HTTPS 时附加 HSTS。CORS 只对同源/受信前端的 `/api` 响应返回精确来源与 `Access-Control-Allow-Credentials: true`。反代部署可设 `TRUSTED_PROXY_HOPS` 启用 `ProxyFix`，默认不信任转发头。
 - 邀请码仅比赛创建者与管理员可见（`to_dict` 默认隐藏），加入只接受邀请码，不再提供按比赛 uuid 直接加入的接口。
 
@@ -42,9 +42,10 @@
 - 练习选列：`column_keys` 省略即全选；显式提供必须非空、无重复、属于该题库，服务端按题库列顺序保存。
 - 练习判对：每个单元格独立严格比较，不存在整行 `is_correct`；每格返回 `fields_correct`、`field_points` 与 `earned_points`。
 - 练习生命周期：未完成练习可通过 `POST /api/practice/sessions/{uuid}/cancel` 取消（仅本人、仅普通练习）；服务端删除 session 及其答案，不保留历史、不占统计并释放未完成配额。比赛 session 禁止取消（409 `COMPETITION_SESSION`）。`stats.recent` 先返回至多 `recent` 条 `in_progress` 会话，再用 `finished` 会话按开始时间倒序补满；其余统计仍仅算 `finished`，因此退出后可从首页/历史重新进入。
-- 计分：`cell_points(target) = Σ char_points(字符)`，按字符输入难度加权：数字（Unicode `Nd`）与标点（`P*`）6 分，小写字母（`Ll`）7 分，大写字母（`Lu`）与符号（`S*`）9 分（Shift/额外键位），汉字及其他文字（其余 `L*`，含假名等）14 分（输入法选字开销），其余字符 7 分；空白不计分。分值均为整数，无需舍入；正确单元格得 `earned_points = cell_points(target)`，错误或未作答得 0，`raw_score = Σ earned_points`；前端 `format.js` 的 `cellPoints` 使用同一套分值与 Unicode 分类，界面展示每格分值。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；`accuracy = round(correct_count / answered_count, 4)`（练习与比赛相同，未作答不计入，全未作答为 0）。速度仍按非空白输入字符数计算，但每格封顶：`total_chars = Σ min(count_chars(输入), count_chars(目标))`；`speed_cpm = round(total_chars × 60000 / duration_ms)`，`duration_ms` 由服务端按 `started_at` 计算，忽略客户端时长。
+- 计分：`cell_points(target) = Σ char_points(字符)`，按字符输入难度加权：数字（Unicode `Nd`）与标点（`P*`）权重 6，小写字母（`Ll`）权重 7，大写字母（`Lu`）与符号（`S*`）权重 9（Shift/额外键位），汉字及其他文字（其余 `L*`，含假名等）权重 14（输入法选字开销），其余字符权重 7；空白不计分。权重单位保持 6/7/9/14/7 不变，每 10 权重单位折算 1 分（保留 1 位小数），即字符分值为 0.6 / 0.7 / 0.9 / 1.4 / 0.7 分，避免较大题量时分数过大；内部用整数权重汇总再 `units_to_points` 避免浮点累计误差；正确单元格得 `earned_points = cell_points(target)`，错误或未作答得 0，`raw_score = Σ earned_points`；前端 `format.js` 的 `cellPoints` 使用同一套分值与 Unicode 分类，界面展示每格分值。`practice_sessions` / `competition_participants` 的 `score`、`raw_score` 为 Float；迁移 `0002_score_scale_and_revision` 将旧库中的分数值统一除以 10。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；`accuracy = round(correct_count / answered_count, 4)`（练习与比赛相同，未作答不计入，全未作答为 0）。速度仍按非空白输入字符数计算，但每格封顶：`total_chars = Σ min(count_chars(输入), count_chars(目标))`；`speed_cpm = round(total_chars × 60000 / duration_ms)`，`duration_ms` 由服务端按 `started_at` 计算，忽略客户端时长。
 - 错误提示：user 的 `show_error_hints` 默认开启；competition 的 `show_error_hints` 为三态（`null` 跟随个人、`true`/`false` 强制覆盖）；`PracticeSession.to_dict()` 返回最终生效值，并同时返回嵌套 `competition.show_error_hints` 供前端判断。比赛设置仅在 `draft`/`open` 可改，开始后锁定；普通练习与比赛 session 的 `cancelled` 不适用——普通练习直接删除记录。
-- 比赛：`draft → open → running → finished`；发布自动加入创建者；仅 `open` 可凭邀请码加入；仅创建者可修改、发布、开始、结束；开始后不可改设置；每位参赛者一次答题机会；结束时将未提交者及其进行中 session 置为 `abandoned`，之后不可再提交（409）。创建、修改、删除、加入、发布、开始、结束、开始答题/提交均在同一进程内由可重入锁串行化，并在锁内刷新对象状态（对象已被并发删除时返回 404）；普通练习的创建/完成/取消由练习锁串行化，锁顺序固定为比赛锁→练习锁，题库写操作与管理员用户写操作也有各自串行锁。
+- 退回修改：user 的 `allow_answer_revision` 默认关闭（保留既有"提交后不可改"行为）；competition 的同名字段为三态（`null` 跟随个人、`true`/`false` 强制覆盖）；`PracticeSession.to_dict()` 以同样方式返回最终生效值及嵌套 `competition.allow_answer_revision`。开启后，前端在已完成题目旁显示「修改」，点击后把该行重新载入当前输入区（从已保存的 `entries[seq]` 回填），按 Enter 保存回 `entries[seq]` 并按新输入重新计分（本地即时汇总，最终以 `/finish` 提交的答案列表为准），然后回到正常答题；取消则保留原答案。关闭时无修改入口，提交后仅显示结果。`editingSeq` 在刷新后不恢复（本地缓存只存 entries）；答案仍只在 `/finish` 时提交服务端，限制在前端执行。迁移 `0002_score_scale_and_revision` 为用户与比赛表新增该列。
+- 比赛：`draft → open → running → finished`；仅 `open` 可凭邀请码加入；发布时创建者默认只主持、不自动参赛，如需参赛须主动凭邀请码加入；仅创建者可修改、发布、开始、结束；开始后不可改设置；每位参赛者一次答题机会；结束时将未提交者及其进行中 session 置为 `abandoned`，之后不可再提交（409）。创建、修改、删除、加入、发布、开始、结束、开始答题/提交均在同一进程内由可重入锁串行化，并在锁内刷新对象状态（对象已被并发删除时返回 404）；普通练习的创建/完成/取消由练习锁串行化，锁顺序固定为比赛锁→练习锁，题库写操作与管理员用户写操作也有各自串行锁。
 - 比赛阈值：`threshold_met = speed_cpm >= min_speed_cpm && accuracy >= min_accuracy`。未达阈值 `score = 0`，`raw_score` 保留。阈值在开始 session 时快照。
 - 排行榜：仅 `finished` 有 `rank`，依次按 `score` 降序、`speed_cpm` 降序、`accuracy` 降序、`duration_ms` 升序；未完成者排后。
 - 删除题库时解除练习/比赛引用但保留快照；但正被 `open`/`running` 比赛使用的题库不能被删除、撤回或取消套题资格（409 `BANK_IN_USE`）。删除已结束比赛时解除 session 引用，练习历史仍保留。
@@ -55,14 +56,15 @@
 
 - 状态：`authStore` 管理登录态，`practiceStore` 管理当前练习的列、题目、输入、结果与计时；其余页面用局部状态。
 - 题库编辑：`BankEditView` 以动态表头输入和 TSV 文本录入题目，校验列数、表头与单元格长度；新增时先创建题库再提交列与题目。
+- 题库列表：`GET /api/banks?scope=all` 返回所有 `approved + public` 题库及当前用户拥有的全部题库，页面按所有者决定是否显示编辑/删除等管理操作；其他用户的公开题库可预览（预览不创建 session）。创建者可在列表直接切换可见性：`PUT /api/banks/{uuid}` 的纯 `visibility` 变更允许在任意审核状态执行，不改变审核状态；设为私有会取消比赛套题标记，若被已发布/进行中的比赛使用则 `409 BANK_IN_USE`。题目内容仍在提交审核后锁定。
 - 选列：`ColumnPicker.vue` 接收列定义和已选 key，提供全选/清空和已选计数；父组件校验至少 1 列。
 - 练习：动态渲染目标列与输入列，按列顺序 Enter 提交整行；输入缓存于 `localStorage`（按 session），刷新或退出后从服务端快照与本地缓存恢复。答题页提供「退出」（保留进度，可从首页进行中记录继续）与「取消练习」（确认后删除未完成记录）；输入框不再限制 `maxlength`，超长值仍可提交并由服务端判 0 分。错误单元格标红/标绿仅在生效的 `showErrorHints` 开启时显示，关闭后完成行保持中性色，结果页仍可查看明细。
-- 比赛：列表/创建/编辑/详情页；创建者选择套题、列、阈值与错误单元格提示策略（跟随个人/强制开启/强制关闭）；详情页显示策略并在开始答题确认提示中说明，创建者可在 `draft`/`open` 阶段修改；详情页通过 `/api/competitions/{uuid}/ws` 实时刷新（替代旧的 3 秒轮询），连接状态在标题下显示「实时更新已连接 / 实时连接中… / 实时连接重连中…」；非参赛者无法直接加入，需到比赛列表输入邀请码；非创建者/管理员不显示邀请码。
-- 账号：右上角「偏好设置」弹窗可开关错误单元格提示；「修改密码」弹窗；管理员用户页可重置用户密码；管理导航新增「日志」页（筛选操作类型/对象、分页查看管理日志）。
+- 比赛：列表/创建/编辑/详情页；创建者选择套题、列、阈值、错误项提示策略与退回修改策略（均支持跟随个人/强制开启/强制关闭）；详情页显示策略并在开始答题确认提示中说明，创建者可在 `draft`/`open` 阶段修改；详情页通过 `/api/competitions/{uuid}/ws` 实时刷新（替代旧的 3 秒轮询），连接状态在标题下显示「实时更新已连接 / 实时连接中… / 实时连接重连中…」；非参赛者无法直接加入，需到比赛列表输入邀请码；非创建者/管理员不显示邀请码。比赛结果的「返回比赛」与普通练习结果的「返回题库」互斥显示，避免重复导航。
+- 账号：右上角「偏好设置」弹窗可开关错误单元格提示与「练习时允许退回修改已提交的题目」；「修改密码」弹窗；管理员用户页可重置用户密码；管理导航新增「日志」页（筛选操作类型/对象、分页查看管理日志）。
 - Axios 拦截器统一处理 401 与错误提示；路由守卫区分登录态与管理员页面。
 
 ## 验证
 
-- 后端测试：`cd backend && uv run pytest -q` → **32 passed**。覆盖认证/限流/改密、管理员重置密码/搜索转义/审计日志、题库审核与严格载荷、按列练习与历史快照、退出后继续/取消练习/最近记录、任意与超长输入的 0 分判定及注入安全、错误提示偏好/比赛覆盖、比赛邀请码隐私与规则、服务端计时、配额/过期清理/竞态回归、计分纯函数及 CLI 初始化；新增覆盖 `/api/competitions` 蓝图前缀与无 SPA 托管、CORS 凭证预检/Origin 校验，以及真实 WebSocket 握手鉴权、个人化消息、比赛全过程广播和删除通知；计分用例覆盖按输入难度加权的单元格分值与练习/比赛共享规则；新增覆盖会话版本/记住 Cookie 吊销、旧格式 Cookie 拒绝、禁用后重新启用不会复活旧会话、用户名大小写、可信代理转发头、Origin 协议校验、限流预留/释放/清理、preview 严格布尔校验和 WebSocket 连接上限/按用户吊销。
+- 后端测试：`cd backend && uv run pytest -q` → **33 passed**。覆盖认证/限流/改密、管理员重置密码/搜索转义/审计日志、题库审核与严格载荷、按列练习与历史快照、退出后继续/取消练习/最近记录、任意与超长输入的 0 分判定及注入安全、错误提示偏好/比赛覆盖、退回修改偏好/比赛覆盖、比赛邀请码隐私与规则、服务端计时、配额/过期清理/竞态回归、计分纯函数及 CLI 初始化；新增覆盖 `/api/competitions` 蓝图前缀与无 SPA 托管、CORS 凭证预检/Origin 校验，以及真实 WebSocket 握手鉴权、个人化消息、比赛全过程广播和删除通知；计分用例覆盖按输入难度加权的单元格分值（0.6/0.7/0.9/1.4）与练习/比赛共享规则；新增覆盖会话版本/记住 Cookie 吊销、旧格式 Cookie 拒绝、禁用后重新启用不会复活旧会话、用户名大小写、可信代理转发头、Origin 协议校验、限流预留/释放/清理、preview 严格布尔校验和 WebSocket 连接上限/按用户吊销。
 - Python 依赖统一由 uv 管理：`backend/pyproject.toml` 声明运行时依赖（`[project].dependencies`）与测试依赖（`[dependency-groups].dev`），`backend/uv.lock` 锁定完整解析结果；应用本体不打包安装（`[tool.uv] package = false`）。脚本用 `uv sync --locked`（生产加 `--no-dev`）并 `uv run` 执行 Flask/Gunicorn/pytest，Docker 构建阶段复制 `pyproject.toml` 与 `uv.lock` 后用官方 uv 镜像的 `uv sync --frozen --no-dev` 安装运行时依赖，不再使用 `requirements.txt`。
-- 独立部署烟雾测试：前端静态站点（4173）与 Gunicorn API（8001，`FRONTEND_ORIGINS=http://127.0.0.1:4173`）不同源运行；浏览器登录、创建并发布比赛、页面显示 WebSocket 已连接，另一来源的参赛者通过 API 加入后，未刷新页面即自动显示新参赛者与 2 人排行榜，无控制台错误。
+- 独立部署烟雾测试：前端静态站点（4173）与 Gunicorn API（8001，`FRONTEND_ORIGINS=http://127.0.0.1:4173`）不同源运行；浏览器登录、创建并发布比赛、页面显示 WebSocket 已连接，另一来源的参赛者通过 API 加入后，未刷新页面即自动显示新参赛者与 1 人排行榜（创建者默认不参赛），无控制台错误。

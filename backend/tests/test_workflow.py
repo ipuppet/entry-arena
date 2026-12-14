@@ -101,6 +101,48 @@ def test_bank_columns_review_and_strict_payloads(app, make_user):
 
     available = bob.get("/api/banks?scope=available").get_json()["items"]
     assert [item["uuid"] for item in available] == [bank["uuid"]]
+    visible_to_bob = bob.get("/api/banks?scope=all").get_json()["items"]
+    assert [item["uuid"] for item in visible_to_bob] == [bank["uuid"]]
+    assert bob.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"], "preview": True}
+    ).status_code == 200
+
+    # Visibility is an owner setting that does not re-open content review.
+    assert bob.put(
+        f"/api/banks/{bank['uuid']}", json={"visibility": "private"}
+    ).status_code == 403
+    response = alice.put(f"/api/banks/{bank['uuid']}", json={"visibility": "private"})
+    assert response.status_code == 200, response.get_json()
+    hidden = response.get_json()["bank"]
+    assert hidden["visibility"] == "private"
+    assert hidden["status"] == "approved"
+    assert hidden["is_competition_set"] is False
+    assert bob.get("/api/banks?scope=available").get_json()["items"] == []
+    assert bob.get("/api/banks?scope=all").get_json()["items"] == []
+    assert bob.get(f"/api/banks/{bank['uuid']}").status_code == 404
+    assert bob.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"], "preview": True}
+    ).status_code == 404
+    assert alice.get("/api/banks?scope=all").get_json()["items"][0]["visibility"] == "private"
+
+    response = alice.put(f"/api/banks/{bank['uuid']}", json={"visibility": "public"})
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["bank"]["status"] == "approved"
+    assert [item["uuid"] for item in bob.get("/api/banks?scope=available").get_json()["items"]] == [
+        bank["uuid"]
+    ]
+    assert [item["uuid"] for item in bob.get("/api/banks?scope=all").get_json()["items"]] == [
+        bank["uuid"]
+    ]
+    assert bob.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"], "preview": True}
+    ).status_code == 200
+
+    # Content remains locked after approval even when visibility is included.
+    assert alice.put(
+        f"/api/banks/{bank['uuid']}",
+        json={"name": "不应被修改", "visibility": "private"},
+    ).status_code == 409
     assert alice.put(
         f"/api/banks/{bank['uuid']}/questions", json=payload
     ).status_code == 409
@@ -153,7 +195,7 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     assert session["wrong_count"] == 1
     assert session["answered_count"] == 4
     assert session["total_count"] == 4
-    assert session["raw_score"] == 98
+    assert session["raw_score"] == 9.8
     assert session["accuracy"] == 0.75
     assert session["total_chars"] == 15
     assert session["speed_cpm"] == 15
@@ -161,10 +203,10 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
         [True, True],
         [True, False],
     ]
-    assert session["answers"][0]["field_points"] == [28, 42]
-    assert session["answers"][0]["earned_points"] == [28, 42]
-    assert session["answers"][1]["field_points"] == [28, 24]
-    assert session["answers"][1]["earned_points"] == [28, 0]
+    assert session["answers"][0]["field_points"] == [2.8, 4.2]
+    assert session["answers"][0]["earned_points"] == [2.8, 4.2]
+    assert session["answers"][1]["field_points"] == [2.8, 2.4]
+    assert session["answers"][1]["earned_points"] == [2.8, 0]
     assert "is_correct" not in session["answers"][0]
 
     assert alice.delete(f"/api/banks/{bank['uuid']}").status_code == 200
@@ -200,9 +242,15 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     assert [column["header"] for column in comp["columns"]] == ["姓名", "金额"]
 
     assert alice.post(f"/api/competitions/{comp_uuid}/publish").status_code == 200
+    published = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    assert published["participant_count"] == 0
+    assert published["my_participant"] is None
     assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["join_code"] is None
     joined = bob.post("/api/competitions/join", json={"code": comp["join_code"]})
     assert joined.status_code == 200, joined.get_json()
+    # The creator is a host by default; they must join explicitly to compete.
+    joined_creator = alice.post("/api/competitions/join", json={"code": comp["join_code"]})
+    assert joined_creator.status_code == 200, joined_creator.get_json()
     assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
 
     response = bob.post(f"/api/competitions/{comp_uuid}/sessions")
@@ -229,8 +277,8 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     assert bob_result["threshold_met"] is True
     assert bob_result["correct_count"] == 4
     # "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
-    assert bob_result["raw_score"] == 122
-    assert bob_result["score"] == 122
+    assert bob_result["raw_score"] == 12.2
+    assert bob_result["score"] == 12.2
 
     alice_started = alice.post(f"/api/competitions/{comp_uuid}/sessions").get_json()
     _age_session(app, alice_started["session"]["uuid"], 60000)
@@ -249,7 +297,7 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四").
     assert alice_result["correct_count"] == 3
     assert alice_result["wrong_count"] == 1
-    assert alice_result["raw_score"] == 98
+    assert alice_result["raw_score"] == 9.8
     assert alice_result["accuracy"] == 0.75
     assert alice_result["threshold_met"] is False
     assert alice_result["score"] == 0
@@ -257,7 +305,7 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     detail = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
     ranked = [row for row in detail["leaderboard"] if row["status"] == "finished"]
     assert [row["user"]["username"] for row in ranked] == ["bob", "alice"]
-    assert [row["score"] for row in ranked] == [122, 0]
+    assert [row["score"] for row in ranked] == [12.2, 0]
     assert [row["rank"] for row in ranked] == [1, 2]
     assert bob.post(f"/api/competitions/{comp_uuid}/sessions").status_code == 409
 
@@ -346,8 +394,8 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert answer["input_values"] == inputs
     assert answer["target_values"] == ["张三", "11010119900307651X", "000123", "1250.50"]
     assert answer["fields_correct"] == [False, False, False, True]
-    assert answer["earned_points"] == [0, 0, 0, 42]
-    assert result["raw_score"] == 42
+    assert answer["earned_points"] == [0, 0, 0, 4.2]
+    assert result["raw_score"] == 4.2
     assert result["correct_count"] == 1
     assert result["wrong_count"] == 3
     assert result["answered_count"] == 4
@@ -405,6 +453,9 @@ def test_error_hint_preference_and_competition_override(app, make_user):
         assert response.status_code == 201, response.get_json()
         comp = response.get_json()["competition"]
         assert alice.post(f"/api/competitions/{comp['uuid']}/publish").status_code == 200
+        assert alice.post(
+            "/api/competitions/join", json={"code": comp["join_code"]}
+        ).status_code == 200
         assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
         attempt = alice.post(f"/api/competitions/{comp['uuid']}/sessions")
         assert attempt.status_code == 201, attempt.get_json()
@@ -447,5 +498,74 @@ def test_error_hint_preference_and_competition_override(app, make_user):
     assert updated.get_json()["competition"]["show_error_hints"] is True
     invalid = alice.put(
         f"/api/competitions/{draft['uuid']}", json={"show_error_hints": "always"}
+    )
+    assert invalid.status_code == 400
+
+
+def test_answer_revision_preference_and_competition_override(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user, as_set=True)
+    me = alice.get("/api/auth/me").get_json()["user"]
+    assert me["allow_answer_revision"] is False
+    assert alice.patch(
+        "/api/auth/preferences", json={"allow_answer_revision": "yes"}
+    ).status_code == 400
+    response = alice.patch("/api/auth/preferences", json={"allow_answer_revision": True})
+    assert response.status_code == 200
+    assert response.get_json()["user"]["allow_answer_revision"] is True
+
+    practice = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
+    assert practice["session"]["allow_answer_revision"] is True
+    assert alice.post(f"/api/practice/sessions/{practice['session']['uuid']}/cancel").status_code == 200
+
+    def start_attempt(payload):
+        response = alice.post(
+            "/api/competitions",
+            json={"title": "修改设置测试", "bank_uuid": bank["uuid"], **payload},
+        )
+        assert response.status_code == 201, response.get_json()
+        comp = response.get_json()["competition"]
+        assert alice.post(f"/api/competitions/{comp['uuid']}/publish").status_code == 200
+        assert alice.post(
+            "/api/competitions/join", json={"code": comp["join_code"]}
+        ).status_code == 200
+        assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
+        attempt = alice.post(f"/api/competitions/{comp['uuid']}/sessions")
+        assert attempt.status_code == 201, attempt.get_json()
+        return comp, attempt.get_json()["session"]
+
+    # An explicit competition False overrides the personal True.
+    comp_off, session_off = start_attempt({"allow_answer_revision": False})
+    assert comp_off["allow_answer_revision"] is False
+    assert session_off["allow_answer_revision"] is False
+    assert session_off["competition"]["allow_answer_revision"] is False
+    assert alice.post(f"/api/competitions/{comp_off['uuid']}/finish").status_code == 200
+
+    # NULL / omitted follows the participant's current personal preference.
+    comp_inherit, session_inherit = start_attempt({"allow_answer_revision": None})
+    assert comp_inherit["allow_answer_revision"] is None
+    assert session_inherit["allow_answer_revision"] is True
+    assert alice.post(f"/api/competitions/{comp_inherit['uuid']}/finish").status_code == 200
+
+    assert alice.patch("/api/auth/preferences", json={"allow_answer_revision": False}).status_code == 200
+    # An explicit competition True overrides the personal False.
+    comp_on, session_on = start_attempt({"allow_answer_revision": True})
+    assert comp_on["allow_answer_revision"] is True
+    assert session_on["allow_answer_revision"] is True
+    assert alice.post(f"/api/competitions/{comp_on['uuid']}/finish").status_code == 200
+
+    # Creator can change the override on a draft and invalid values are rejected.
+    draft = alice.post(
+        "/api/competitions", json={"title": "草稿", "bank_uuid": bank["uuid"]}
+    ).get_json()["competition"]
+    assert draft["allow_answer_revision"] is None
+    updated = alice.put(
+        f"/api/competitions/{draft['uuid']}",
+        json={"allow_answer_revision": True},
+    )
+    assert updated.status_code == 200
+    assert updated.get_json()["competition"]["allow_answer_revision"] is True
+    invalid = alice.put(
+        f"/api/competitions/{draft['uuid']}",
+        json={"allow_answer_revision": "yes"},
     )
     assert invalid.status_code == 400

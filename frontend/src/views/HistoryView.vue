@@ -2,7 +2,14 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../api/client'
-import { columnsText, formatAccuracy, formatDateTime, formatDuration, statusLabel } from '../utils/format'
+import {
+  columnsText,
+  formatAccuracy,
+  formatDateTime,
+  formatDuration,
+  formatScore,
+  statusLabel,
+} from '../utils/format'
 
 const PAGE_SIZE = 10
 const route = useRoute()
@@ -90,7 +97,7 @@ function cellClass(a, index) {
     <div class="page-header">
       <div>
         <h1>练习历史</h1>
-        <p>这里保存每一次练习的分数、正确率、用时与逐单元格明细。</p>
+        <p>这里保存每一次练习的分数、正确率、用时与逐项作答明细。</p>
       </div>
       <div class="actions">
         <select v-model="statusFilter" class="select" style="width: 140px" @change="changeFilter">
@@ -114,7 +121,7 @@ function cellClass(a, index) {
               <th class="text-right">得分</th>
               <th class="text-right">正确率</th>
               <th class="text-right">速度(字符/分)</th>
-              <th class="text-right">正确 / 已答 / 总单元格</th>
+              <th class="text-right">正确 / 已答 / 总项数</th>
               <th class="text-right">用时</th>
               <th></th>
             </tr>
@@ -129,7 +136,7 @@ function cellClass(a, index) {
               </td>
               <td><span class="tag" :class="`tag-${s.status}`">{{ statusLabel(s.status) }}</span></td>
               <td class="num text-right">
-                {{ s.status === 'finished' ? s.score : '—' }}
+                {{ s.status === 'finished' ? formatScore(s.score) : '—' }}
                 <div v-if="s.status === 'finished' && s.competition && !s.threshold_met" class="muted small">未达阈值</div>
               </td>
               <td class="num text-right">{{ s.status === 'finished' ? formatAccuracy(s.accuracy) : '—' }}</td>
@@ -182,7 +189,7 @@ function cellClass(a, index) {
           <div class="stat-grid">
             <div class="stat-card">
               <div class="label">得分</div>
-              <div class="value">{{ detail.score }}</div>
+              <div class="value">{{ formatScore(detail.score) }}</div>
             </div>
             <div class="stat-card">
               <div class="label">正确率</div>
@@ -197,7 +204,7 @@ function cellClass(a, index) {
               <div class="value">{{ formatDuration(detail.duration_ms) }}</div>
             </div>
             <div class="stat-card">
-              <div class="label">正确 / 错误 / 未作答（单元格）</div>
+              <div class="label">正确 / 错误 / 未作答（项）</div>
               <div class="value">
                 {{ detail.correct_count }} / {{ detail.wrong_count }} /
                 {{ detail.total_count - detail.answered_count }}
@@ -206,11 +213,11 @@ function cellClass(a, index) {
           </div>
 
           <div v-if="detail.competition && !detail.threshold_met" class="form-error" style="margin-bottom: 12px">
-            未达到比赛阈值，本次比赛得分记为 0 分（原始得分 {{ detail.raw_score }} 分）。
+            未达到比赛阈值，本次比赛得分记为 0 分（原始得分 {{ formatScore(detail.raw_score) }} 分）。
           </div>
           <p class="score-rule muted">
-            计分规则：每个单元格独立判定，按字符难度加权：
-            <strong>数字/标点 6 分，小写字母 7 分，大写字母/符号 9 分，汉字等其他文字 14 分，其余字符 7 分</strong>
+            计分规则：每个输入项独立判定，按字符难度加权：
+            <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
             （空白不计分）；错误或未作答 0 分。
           </p>
           <div class="question-preview">
@@ -249,7 +256,7 @@ function cellClass(a, index) {
                         <small class="cell-result">
                           {{
                             a.fields_correct?.[index]
-                              ? `正确 +${a.earned_points?.[index] ?? 0} 分`
+                              ? `正确 +${formatScore(a.earned_points?.[index] ?? 0)} 分`
                               : '错误 · 0 分'
                           }}
                         </small>

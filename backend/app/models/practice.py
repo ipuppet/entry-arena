@@ -44,8 +44,8 @@ class PracticeSession(db.Model):
     answered_count = db.Column(db.Integer, nullable=False, default=0)
     correct_count = db.Column(db.Integer, nullable=False, default=0)
     wrong_count = db.Column(db.Integer, nullable=False, default=0)
-    score = db.Column(db.Integer, nullable=False, default=0)
-    raw_score = db.Column(db.Integer, nullable=False, default=0)
+    score = db.Column(db.Float, nullable=False, default=0)
+    raw_score = db.Column(db.Float, nullable=False, default=0)
     accuracy = db.Column(db.Float, nullable=False, default=0.0)
     speed_cpm = db.Column(db.Integer, nullable=False, default=0)
     total_chars = db.Column(db.Integer, nullable=False, default=0)
@@ -76,6 +76,17 @@ class PracticeSession(db.Model):
             effective_hints = bool(competition_override)
         else:
             effective_hints = bool(self.user.show_error_hints) if self.user else True
+        revision_override = (
+            self.competition.allow_answer_revision
+            if self.competition is not None
+            else None
+        )
+        if revision_override is not None:
+            effective_revision = bool(revision_override)
+        else:
+            effective_revision = (
+                bool(self.user.allow_answer_revision) if self.user else False
+            )
         data = {
             "uuid": self.uuid,
             "bank_uuid": self.bank.uuid if self.bank else None,
@@ -96,6 +107,7 @@ class PracticeSession(db.Model):
             "min_accuracy": self.min_accuracy,
             "duration_ms": self.duration_ms,
             "show_error_hints": effective_hints,
+            "allow_answer_revision": effective_revision,
             "status": self.status,
             "started_at": to_iso(self.started_at),
             "finished_at": to_iso(self.finished_at),
@@ -106,6 +118,7 @@ class PracticeSession(db.Model):
                     "title": self.competition.title,
                     "status": self.competition.status,
                     "show_error_hints": self.competition.show_error_hints,
+                    "allow_answer_revision": self.competition.allow_answer_revision,
                 }
                 if self.competition
                 else None

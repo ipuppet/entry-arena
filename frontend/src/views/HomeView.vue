@@ -9,6 +9,7 @@ import {
   formatAccuracy,
   formatDateTime,
   formatDuration,
+  formatScore,
   statusLabel,
 } from '../utils/format'
 import ColumnPicker from '../components/ColumnPicker.vue'
@@ -99,7 +100,7 @@ onMounted(load)
       </div>
       <div class="stat-card">
         <div class="label">最高分</div>
-        <div class="value">{{ stats && stats.session_count ? stats.best_score : '—' }}</div>
+        <div class="value">{{ stats && stats.session_count ? formatScore(stats.best_score) : '—' }}</div>
       </div>
     </div>
 
@@ -170,7 +171,7 @@ onMounted(load)
               <td>
                 <span class="tag" :class="`tag-${s.status}`">{{ statusLabel(s.status) }}</span>
               </td>
-              <td class="num text-right">{{ s.status === 'finished' ? s.score : '—' }}</td>
+              <td class="num text-right">{{ s.status === 'finished' ? formatScore(s.score) : '—' }}</td>
               <td class="num text-right">
                 {{ s.status === 'finished' ? formatAccuracy(s.accuracy) : '—' }}
               </td>

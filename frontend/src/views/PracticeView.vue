@@ -10,6 +10,7 @@ import {
   countCharacters,
   formatAccuracy,
   formatDuration,
+  formatScore,
 } from '../utils/format'
 
 const route = useRoute()
@@ -76,6 +77,21 @@ const showErrorHints = computed(() => {
   return true
 })
 
+// Whether a committed row may be reopened and edited.  The API resolves the
+// competition override and the participant's preference into an effective
+// boolean on the session; fall back to those sources for older cached data.
+const allowRevision = computed(() => {
+  if (typeof session.value?.allow_answer_revision === 'boolean') {
+    return session.value.allow_answer_revision
+  }
+  const override = session.value?.competition?.allow_answer_revision
+  if (override !== null && override !== undefined) return !!override
+  if (auth.user && typeof auth.user.allow_answer_revision === 'boolean') {
+    return auth.user.allow_answer_revision
+  }
+  return false
+})
+
 const tableStyle = computed(() => ({
   minWidth: `${52 + columns.value.length * 2 * 190}px`,
 }))
@@ -138,7 +154,15 @@ function onEnter(index) {
     return
   }
   activeField.value = 0
+  const wasEditing = practice.editingSeq !== null
   commitCurrent()
+  if (wasEditing) {
+    // Saving an edit returns to normal answering instead of auto-finishing
+    // when every row was already answered.
+    resetCurrent()
+    focusField(0)
+    return
+  }
   if (practice.currentSeq === null) {
     resetCurrent()
     finish(false)
@@ -148,15 +172,32 @@ function onEnter(index) {
   }
 }
 
+function beginEditRow(seq) {
+  if (!allowRevision.value || submitting.value || result.value) return
+  if (!(seq in practice.entries)) return
+  practice.beginEdit(seq)
+}
+
+function cancelEditRow() {
+  if (practice.editingSeq === null) return
+  practice.cancelEdit()
+  resetCurrent()
+  focusField(0)
+}
+
 async function finish(manual = true) {
   if (submitting.value || !session.value || result.value) return
-  if (manual && practice.currentSeq !== null && hasCurrentInput.value) {
+  if (
+    manual &&
+    practice.currentSeq !== null &&
+    (hasCurrentInput.value || practice.editingSeq !== null)
+  ) {
     // Ending early: keep the partially typed row as an answered (likely wrong) row.
     commitCurrent()
   }
   if (manual && practice.answeredCount < practice.total) {
     const left = practice.total - practice.answeredCount
-    if (!window.confirm(`还有 ${left} 题未作答，未作答单元格不计入正确率（正确率按已作答单元格计算）。确定结束并提交吗？`)) return
+    if (!window.confirm(`还有 ${left} 题未作答，未作答项不计入正确率（正确率按已作答项计算）。确定结束并提交吗？`)) return
   }
   submitting.value = true
   try {
@@ -255,7 +296,16 @@ watch(
       session.value.status === 'in_progress' &&
       session.value.uuid === route.params.sessionUuid
     ) {
-      resetCurrent()
+      if (practice.editingSeq === seq && seq in practice.entries) {
+        const saved = practice.entries[seq].input_values || []
+        currentValues.value = Array.from(
+          { length: columns.value.length },
+          (_, index) => saved[index] ?? ''
+        )
+        activeField.value = 0
+      } else {
+        resetCurrent()
+      }
       questionStart = Date.now()
       focusField(0)
     }
@@ -278,7 +328,7 @@ watch(
             </p>
           </div>
           <div class="result-score">
-            <span class="score-num">{{ result.score }}</span>
+            <span class="score-num">{{ formatScore(result.score) }}</span>
             <span class="score-label">分</span>
           </div>
         </div>
@@ -287,7 +337,7 @@ watch(
           <strong>未达到比赛阈值，本次得分记为 0 分。</strong>
           最低录入速度 {{ result.min_speed_cpm }} 字符/分钟（本次 {{ result.speed_cpm }}），
           最低正确率 {{ formatAccuracy(result.min_accuracy) }}（本次 {{ formatAccuracy(result.accuracy) }}）；
-          原始得分 {{ result.raw_score }} 分。
+          原始得分 {{ formatScore(result.raw_score) }} 分。
         </div>
         <div v-else-if="result.competition" class="threshold-banner threshold-pass">
           <strong>已达到比赛阈值。</strong>
@@ -308,22 +358,22 @@ watch(
             <div class="value">{{ formatDuration(result.duration_ms) }}</div>
           </div>
           <div class="stat-card">
-            <div class="label">总单元格</div>
+            <div class="label">总项数</div>
             <div class="value">{{ result.total_count }}</div>
           </div>
           <div class="stat-card">
-            <div class="label">已作答单元格</div>
+            <div class="label">已作答项</div>
             <div class="value">{{ result.answered_count }}</div>
           </div>
           <div class="stat-card">
-            <div class="label">正确 / 错误（单元格）</div>
+            <div class="label">正确 / 错误（项）</div>
             <div class="value">{{ result.correct_count }} / {{ result.wrong_count }}</div>
           </div>
         </div>
 
         <div class="answer-section">
-          <h2>作答明细（按单元格判定）</h2>
-          <div v-if="!result.answers?.length" class="empty">本次没有作答单元格。</div>
+          <h2>作答明细（按输入项判定）</h2>
+          <div v-if="!result.answers?.length" class="empty">本次没有作答项。</div>
           <div v-else class="table-wrap">
             <table class="table answer-table">
               <thead>
@@ -343,7 +393,7 @@ watch(
                     class="num"
                   >
                     {{ a.target_values?.[index] }}
-                    <small class="target-points">{{ cellPoints(a.target_values?.[index]) }} 分</small>
+                    <small class="target-points">{{ formatScore(cellPoints(a.target_values?.[index])) }} 分</small>
                   </td>
                   <td
                     v-for="(col, index) in columns"
@@ -357,7 +407,7 @@ watch(
                       <small class="cell-points">
                         {{
                           a.fields_correct?.[index]
-                            ? `+${a.earned_points?.[index] ?? 0} 分`
+                            ? `+${formatScore(a.earned_points?.[index] ?? 0)} 分`
                             : '错误 · 0 分'
                         }}
                       </small>
@@ -371,8 +421,8 @@ watch(
             </table>
           </div>
           <p class="answer-rule muted">
-            每个单元格独立判定：按字符难度加权计分，
-            <strong>数字/标点 6 分，小写字母 7 分，大写字母/符号 9 分，汉字等其他文字 14 分，其余字符 7 分</strong>
+            每个输入项独立判定：按字符难度加权计分，
+            <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
             （空白不计分）；错误或未作答得 0 分。
           </p>
         </div>
@@ -394,7 +444,7 @@ watch(
           >
             <span v-if="startingAgain" class="spinner"></span>再练一次
           </button>
-          <RouterLink class="btn btn-lg" to="/">返回题库</RouterLink>
+          <RouterLink v-if="!result.competition" class="btn btn-lg" to="/">返回题库</RouterLink>
           <RouterLink class="btn btn-ghost btn-lg" to="/history">查看历史</RouterLink>
         </div>
       </div>
@@ -412,7 +462,7 @@ watch(
           <strong class="mono">{{ practice.answeredCount }} / {{ practice.total }}</strong>
         </div>
         <div class="ph-stat">
-          <span class="muted small">正确单元格</span>
+          <span class="muted small">正确项</span>
           <strong class="mono ok">{{ practice.correctCount }}</strong>
         </div>
         <div class="ph-stat">
@@ -482,7 +532,27 @@ watch(
                 :class="{ 'row-current': practice.currentSeq === q.seq }"
                 :data-seq="q.seq"
               >
-                <td class="col-seq seq-no">{{ q.seq }}</td>
+                <td class="col-seq seq-no">
+                  <span>{{ q.seq }}</span>
+                  <button
+                    v-if="allowRevision && q.seq in entries && practice.currentSeq !== q.seq"
+                    class="edit-row-btn"
+                    type="button"
+                    title="返回修改这一行并重新提交"
+                    @click="beginEditRow(q.seq)"
+                  >
+                    修改
+                  </button>
+                  <button
+                    v-else-if="practice.editingSeq === q.seq"
+                    class="edit-row-btn"
+                    type="button"
+                    title="放弃本次修改，保留原来的答案"
+                    @click="cancelEditRow"
+                  >
+                    取消
+                  </button>
+                </td>
                 <td
                   v-for="(col, index) in columns"
                   :key="`t-${q.seq}-${col.key}`"
@@ -497,15 +567,17 @@ watch(
                   :class="{
                     'field-ok':
                       showErrorHints &&
+                      practice.currentSeq !== q.seq &&
                       q.seq in entries &&
                       entries[q.seq].input_values[index] === q.values[index],
                     'field-bad':
                       showErrorHints &&
+                      practice.currentSeq !== q.seq &&
                       q.seq in entries &&
                       entries[q.seq].input_values[index] !== q.values[index],
                   }"
                 >
-                  <template v-if="q.seq in entries">
+                  <template v-if="q.seq in entries && practice.currentSeq !== q.seq">
                     <span class="done-input">{{ entries[q.seq].input_values[index] || '（空）' }}</span>
                   </template>
                   <input
@@ -537,11 +609,17 @@ watch(
           <kbd>{{ col.header }}</kbd><template v-if="index < columns.length - 1"> → </template>
         </template>
          ：按 <kbd>Enter</kbd> 依次跳到下一列，在最后一列按 <kbd>Enter</kbd> 提交本行并进入下一行。
-        每个单元格独立评分，按字符难度加权计分（数字/标点 6 分，小写字母 7 分，大写字母/符号 9 分，汉字等其他文字 14 分，其余字符 7 分，空白不计分），错误或未作答得 0 分；开启错误提示时错误单元格标红并保留输入值，不重试。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
-        <template v-if="!showErrorHints">
-          当前已关闭错误单元格提示：完成的行不显示对错颜色，提交后仍会正常计分并可在结果页查看明细。
+        每个输入项独立评分，按字符难度加权计分（数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分，空白不计分），错误或未作答得 0 分；开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
+        <template v-if="allowRevision">
+          当前允许退回修改：点击已完成题目旁的「修改」可重新编辑该行，按 <kbd>Enter</kbd> 保存后按新输入重新计分。
         </template>
-        输入超过目标长度也可以提交，但该单元格按错误处理得 0 分。
+        <template v-else>
+          当前不允许退回修改：每行提交后不能再编辑。
+        </template>
+        <template v-if="!showErrorHints">
+          当前已关闭错误项提示：完成的行不显示对错颜色，提交后仍会正常计分并可在结果页查看明细。
+        </template>
+        输入超过目标长度也可以提交，但该项按错误处理得 0 分。
       </p>
     </template>
 
@@ -666,6 +744,23 @@ watch(
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 0.8rem;
+}
+
+.edit-row-btn {
+  display: block;
+  margin-top: 4px;
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--primary-dark, var(--primary));
+  cursor: pointer;
+}
+
+.edit-row-btn:hover {
+  border-color: var(--primary);
 }
 
 .target-num {

@@ -20,7 +20,9 @@ def list_banks():
         return jsonify(bank_service.list_available(page, page_size))
     if scope == "mine":
         return jsonify(bank_service.list_mine(current_user, page, page_size))
-    raise ApiError("VALIDATION_ERROR", "scope 只能是 available 或 mine", 400)
+    if scope == "all":
+        return jsonify(bank_service.list_visible(current_user, page, page_size))
+    raise ApiError("VALIDATION_ERROR", "scope 只能是 available、mine 或 all", 400)
 
 
 @bp.post("")

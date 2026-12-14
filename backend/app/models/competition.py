@@ -38,6 +38,10 @@ class Competition(db.Model):
     # None inherits each participant's personal preference; True/False is a
     # competition-wide override chosen by the creator.
     show_error_hints = db.Column(db.Boolean, nullable=True, default=None)
+    # Same tri-state inheritance: None follows each participant's personal
+    # preference, True/False lets the creator allow or forbid going back to
+    # edit an already committed row.
+    allow_answer_revision = db.Column(db.Boolean, nullable=True, default=None)
     started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
@@ -74,6 +78,7 @@ class Competition(db.Model):
             "min_speed_cpm": self.min_speed_cpm,
             "min_accuracy": self.min_accuracy,
             "show_error_hints": self.show_error_hints,
+            "allow_answer_revision": self.allow_answer_revision,
             "columns": [dict(column) for column in (self.columns or [])],
             "bank_uuid": self.bank.uuid if self.bank else None,
             "bank_name": self.bank_name,
@@ -141,8 +146,8 @@ class CompetitionParticipant(db.Model):
         nullable=True,
     )
     status = db.Column(db.String(16), nullable=False, default="joined")
-    score = db.Column(db.Integer, nullable=True)
-    raw_score = db.Column(db.Integer, nullable=True)
+    score = db.Column(db.Float, nullable=True)
+    raw_score = db.Column(db.Float, nullable=True)
     speed_cpm = db.Column(db.Integer, nullable=True)
     accuracy = db.Column(db.Float, nullable=True)
     duration_ms = db.Column(db.Integer, nullable=True)

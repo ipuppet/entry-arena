@@ -2,8 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 import api from '../api/client'
 import { notify } from '../notify'
+import { useAuthStore } from '../stores/auth'
 import { columnsText, formatDateTime, statusLabel } from '../utils/format'
 
+const auth = useAuthStore()
 const PAGE_SIZE = 10
 
 const loading = ref(true)
@@ -23,7 +25,7 @@ async function load() {
   loading.value = true
   try {
     const { data } = await api.get('/banks', {
-      params: { scope: 'mine', page: page.value, page_size: PAGE_SIZE },
+      params: { scope: 'all', page: page.value, page_size: PAGE_SIZE },
     })
     banks.value = data.items
     pagination.value = data.pagination
@@ -44,8 +46,32 @@ function goPage(next) {
   load()
 }
 
+function isOwner(bank) {
+  return !!bank.owner && bank.owner.uuid === auth.user?.uuid
+}
+
 function canEdit(bank) {
-  return bank.status === 'draft' || bank.status === 'rejected'
+  return isOwner(bank) && (bank.status === 'draft' || bank.status === 'rejected')
+}
+
+async function toggleVisibility(bank) {
+  if (busyUuid.value) return
+  const next = bank.visibility === 'private' ? 'public' : 'private'
+  if (next === 'private') {
+    const tip =
+      '设为私有后，其他用户将无法在题库和练习页面看到它，同时会取消比赛套题标记；若正被已发布或进行中的比赛使用则暂时不能切换。确定继续吗？'
+    if (!window.confirm(tip)) return
+  }
+  busyUuid.value = bank.uuid
+  try {
+    await api.put(`/banks/${bank.uuid}`, { visibility: next })
+    notify(next === 'public' ? '已设为公开，无需重新审核' : '已设为私有', 'success')
+    await load()
+  } catch {
+    // toast shown by interceptor
+  } finally {
+    busyUuid.value = ''
+  }
 }
 
 async function doAction(bank, action, successText) {
@@ -109,8 +135,8 @@ onMounted(load)
   <div>
     <div class="page-header">
       <div>
-        <h1>我的题库</h1>
-        <p>草稿或已驳回的题库可以编辑题目；提交审核后锁定内容，通过后全体用户可用。</p>
+        <h1>题库</h1>
+        <p>这里展示所有公开题库，以及你创建的题库。提交审核后内容锁定；可见性可随时切换，无需重新审核。</p>
       </div>
       <div class="actions">
         <RouterLink class="btn btn-primary" to="/banks/new">+ 新建题库</RouterLink>
@@ -120,7 +146,7 @@ onMounted(load)
     <div class="card">
       <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="banks.length === 0" class="empty">
-        你还没有创建题库。<RouterLink to="/banks/new">创建第一个题库 →</RouterLink>
+        暂无公开题库，你还没有创建题库。<RouterLink to="/banks/new">创建第一个题库 →</RouterLink>
       </div>
       <div v-else class="table-wrap">
         <table class="table">
@@ -138,6 +164,10 @@ onMounted(load)
             <tr v-for="bank in banks" :key="bank.uuid">
               <td>
                 <strong>{{ bank.name }}</strong>
+                <span v-if="isOwner(bank)" class="tag tag-joined owner-tag">我创建的</span>
+                <div v-else-if="bank.owner" class="muted small">
+                  {{ bank.owner.nickname }} · {{ bank.owner.branch }}
+                </div>
                 <div class="muted small">列：{{ columnsText(bank.columns) }}</div>
                 <div v-if="bank.description" class="muted small">{{ bank.description }}</div>
                 <div v-if="bank.status === 'rejected' && bank.reject_reason" class="form-error">
@@ -147,9 +177,19 @@ onMounted(load)
               <td><span class="tag" :class="`tag-${bank.status}`">{{ statusLabel(bank.status) }}</span></td>
               <td class="num text-right">{{ bank.question_count }}</td>
               <td>
-                <span class="tag" :class="bank.visibility === 'private' ? 'tag-private' : ''">
+                <button
+                  v-if="isOwner(bank)"
+                  class="btn btn-sm visibility-toggle"
+                  :class="bank.visibility === 'private' ? 'is-private' : 'is-public'"
+                  type="button"
+                  :disabled="!!busyUuid"
+                  :title="`点击设为${bank.visibility === 'private' ? '公开' : '私有'}`"
+                  @click="toggleVisibility(bank)"
+                >
+                  <span v-if="busyUuid === bank.uuid" class="spinner"></span>
                   {{ bank.visibility === 'private' ? '私有' : '公开' }}
-                </span>
+                </button>
+                <span v-else class="tag">公开</span>
               </td>
               <td class="num small muted">{{ formatDateTime(bank.updated_at) }}</td>
               <td>
@@ -172,7 +212,7 @@ onMounted(load)
                     提交审核
                   </button>
                   <button
-                    v-if="bank.status === 'pending' || bank.status === 'approved'"
+                    v-if="isOwner(bank) && (bank.status === 'pending' || bank.status === 'approved')"
                     class="btn btn-sm"
                     type="button"
                     :disabled="busyUuid === bank.uuid"
@@ -181,6 +221,7 @@ onMounted(load)
                     {{ bank.status === 'approved' ? '下架' : '撤回' }}
                   </button>
                   <button
+                    v-if="isOwner(bank)"
                     class="btn btn-sm btn-danger"
                     type="button"
                     :disabled="busyUuid === bank.uuid"
@@ -244,5 +285,21 @@ onMounted(load)
   font-size: 0.86rem;
   word-break: break-word;
   max-width: 320px;
+}
+.owner-tag {
+  margin-left: 6px;
+}
+.visibility-toggle {
+  border-radius: 999px;
+  font-weight: 600;
+}
+.visibility-toggle.is-public {
+  background: var(--primary-soft);
+  border-color: transparent;
+  color: var(--primary-dark);
+}
+.visibility-toggle.is-private {
+  background: var(--surface-2);
+  color: var(--text-muted);
 }
 </style>

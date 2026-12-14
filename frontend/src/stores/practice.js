@@ -45,6 +45,7 @@ export const usePracticeStore = defineStore('practice', {
     columns: [], // [{ key, header }]
     questions: [], // [{ seq, values: string[] }]
     entries: {}, // seq -> { input_values: string[], fields_correct: boolean[], elapsedMs }
+    editingSeq: null, // previously answered row currently being edited
     result: null, // finished session returned by the server
     loading: false,
   }),
@@ -87,6 +88,7 @@ export const usePracticeStore = defineStore('practice', {
       }, 0)
     },
     currentSeq() {
+      if (this.editingSeq !== null) return this.editingSeq
       const next = this.questions.find((q) => !(q.seq in this.entries))
       return next ? next.seq : null
     },
@@ -97,6 +99,7 @@ export const usePracticeStore = defineStore('practice', {
       this.columns = []
       this.questions = []
       this.entries = {}
+      this.editingSeq = null
       this.result = null
     },
     persist() {
@@ -115,6 +118,7 @@ export const usePracticeStore = defineStore('practice', {
       this.columns = normalizeColumns(columns || session?.columns)
       this.questions = (questions || []).map(normalizeQuestion)
       this.entries = {}
+      this.editingSeq = null
       this.result = null
       this.persist()
     },
@@ -136,6 +140,7 @@ export const usePracticeStore = defineStore('practice', {
           normalizeQuestion({ seq: a.seq, values: a.target_values })
         )
         this.entries = {}
+        this.editingSeq = null
         this.result = session.status === 'finished' ? session : null
         if (session.status === 'in_progress') {
           try {
@@ -177,7 +182,17 @@ export const usePracticeStore = defineStore('practice', {
         fields_correct: fieldsCorrect,
         elapsedMs,
       }
+      if (this.editingSeq === seq) this.editingSeq = null
       this.persist()
+    },
+    beginEdit(seq) {
+      if (!(seq in this.entries)) return false
+      if (!this.questions.some((item) => item.seq === seq)) return false
+      this.editingSeq = seq
+      return true
+    },
+    cancelEdit() {
+      this.editingSeq = null
     },
     async finish() {
       const answers = this.answeredList.map((e) => ({
@@ -190,6 +205,7 @@ export const usePracticeStore = defineStore('practice', {
       })
       this.session = data.session
       this.columns = normalizeColumns(data.session.columns)
+      this.editingSeq = null
       this.result = data.session
       try {
         localStorage.removeItem(storageKey(this.session.uuid))

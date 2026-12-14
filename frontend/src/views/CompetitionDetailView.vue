@@ -10,6 +10,7 @@ import {
   formatAccuracy,
   formatDateTime,
   formatDuration,
+  formatScore,
   participantStatusLabel,
 } from '../utils/format'
 
@@ -72,7 +73,12 @@ const hasFinishedAttempt = computed(
 const errorHintLabel = computed(() => {
   const value = comp.value?.show_error_hints
   if (value === null || value === undefined) return '跟随个人偏好'
-  return value ? '提示错误单元格' : '不提示错误单元格'
+  return value ? '提示错误项' : '不提示错误项'
+})
+const answerRevisionLabel = computed(() => {
+  const value = comp.value?.allow_answer_revision
+  if (value === null || value === undefined) return '跟随个人偏好'
+  return value ? '允许退回修改' : '提交后不可修改'
 })
 
 function canViewSession(p) {
@@ -184,7 +190,7 @@ async function runLifecycle(action) {
   if (busy.value) return
   const messages = {
     publish: {
-      confirm: '发布后比赛对所有人可见，用户可以凭邀请码加入。确定发布吗？',
+      confirm: '发布后比赛对所有人可见，用户（包括创建者）均需凭邀请码主动加入。创建者默认不参赛。确定发布吗？',
       ok: '比赛已发布',
     },
     start: {
@@ -214,7 +220,7 @@ async function startAttempt() {
   if (busy.value) return
   if (
     !window.confirm(
-      `比赛使用列：${columnsText(comp.value?.columns) || '—'}；错误提示：${errorHintLabel.value}。每位参赛者只能开始一次答题。开始后计时立即生效，答题期间可退出，之后可继续答题但不能重新开始；确定开始答题吗？`
+      `比赛使用列：${columnsText(comp.value?.columns) || '—'}；错误提示：${errorHintLabel.value}；退回修改：${answerRevisionLabel.value}。每位参赛者只能开始一次答题。开始后计时立即生效，答题期间可退出，之后可继续答题但不能重新开始；确定开始答题吗？`
     )
   )
     return
@@ -222,6 +228,20 @@ async function startAttempt() {
   try {
     const { data } = await api.post(`/competitions/${uuid.value}/sessions`)
     router.push({ name: 'practice', params: { sessionUuid: data.session.uuid } })
+  } catch {
+    await load(false)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function joinCompetition() {
+  if (busy.value || !comp.value?.join_code) return
+  busy.value = 'join'
+  try {
+    const { data } = await api.post('/competitions/join', { code: comp.value.join_code })
+    comp.value = data.competition
+    notify('已加入比赛', 'success')
   } catch {
     await load(false)
   } finally {
@@ -339,11 +359,11 @@ onBeforeUnmount(stopRealtime)
         <div class="status-main">
           <template v-if="comp.status === 'draft'">
             <strong>草稿仅创建者可见。</strong>
-            发布后比赛对所有人可见，用户可通过邀请码加入。
+            发布后比赛对所有人可见；创建者默认不参赛，如需参赛须凭邀请码主动加入。
           </template>
           <template v-else-if="comp.status === 'open'">
             <strong>报名中。</strong>
-            把邀请码分享给参赛者；人齐后由创建者点击「开始比赛」。开始后不能再加入或修改设置。
+            把邀请码分享给参赛者；创建者默认不参赛，如需参赛也须主动加入。人齐后由创建者点击「开始比赛」。开始后不能再加入或修改设置。
           </template>
           <template v-else-if="comp.status === 'running'">
             <strong>比赛进行中。</strong>
@@ -363,7 +383,16 @@ onBeforeUnmount(stopRealtime)
           </div>
 
           <template v-if="comp.status === 'open' && !my">
-            <RouterLink class="btn btn-primary" :to="{ name: 'competitions' }">
+            <button
+              v-if="comp.join_code"
+              class="btn btn-primary"
+              type="button"
+              :disabled="!!busy"
+              @click="joinCompetition"
+            >
+              <span v-if="busy === 'join'" class="spinner"></span>以参赛者身份加入
+            </button>
+            <RouterLink v-else class="btn btn-primary" :to="{ name: 'competitions' }">
               使用邀请码加入
             </RouterLink>
           </template>
@@ -421,10 +450,17 @@ onBeforeUnmount(stopRealtime)
           <div class="muted small">共 {{ comp.columns?.length || 0 }} 列</div>
         </div>
         <div class="card info-card">
-          <div class="info-label">错误单元格提示</div>
+          <div class="info-label">错误项提示</div>
           <div class="info-value small-value">{{ errorHintLabel }}</div>
           <div class="muted small">
             {{ comp.show_error_hints == null ? '未覆盖，按个人偏好' : '创建者已设置，覆盖个人偏好' }}
+          </div>
+        </div>
+        <div class="card info-card">
+          <div class="info-label">退回修改</div>
+          <div class="info-value small-value">{{ answerRevisionLabel }}</div>
+          <div class="muted small">
+            {{ comp.allow_answer_revision == null ? '未覆盖，按个人偏好' : '创建者已设置，覆盖个人偏好' }}
           </div>
         </div>
         <div class="card info-card">
@@ -435,9 +471,9 @@ onBeforeUnmount(stopRealtime)
 
       <div class="threshold-note">
         低于任一阈值，本次比赛得分记为 <strong>0 分</strong>（原始得分仍会保留供查看）。
-        正确率与练习算法一致：按<strong>已作答单元格</strong>计算，未作答不计入；每个正确单元格按字符难度加权计分
-        <strong>数字/标点 6 分，小写字母 7 分，大写字母/符号 9 分，汉字等其他文字 14 分，其余字符 7 分</strong>
-        （空白不计分），错误单元格 0 分。
+        正确率与练习算法一致：按<strong>已作答项</strong>计算，未作答不计入；每个正确项按字符难度加权计分
+        <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
+        （空白不计分），错误项 0 分。
       </div>
 
       <div class="card">
@@ -468,7 +504,7 @@ onBeforeUnmount(stopRealtime)
                 <th class="text-right">原始分</th>
                 <th class="text-right">录入速度（字符/分）</th>
                 <th class="text-right">正确率</th>
-                <th class="text-right">正确 / 已答 / 总单元格</th>
+                <th class="text-right">正确 / 已答 / 总项数</th>
                 <th class="text-right">用时</th>
                 <th></th>
               </tr>
@@ -490,10 +526,10 @@ onBeforeUnmount(stopRealtime)
                 </td>
                 <template v-if="p.status === 'finished'">
                   <td class="num text-right score-cell">
-                    {{ p.score }}
+                    {{ formatScore(p.score) }}
                     <div v-if="p.score === 0 && p.raw_score > 0" class="muted small">未达阈值</div>
                   </td>
-                  <td class="num text-right">{{ p.raw_score }}</td>
+                  <td class="num text-right">{{ formatScore(p.raw_score) }}</td>
                   <td class="num text-right">{{ p.speed_cpm }}</td>
                   <td class="num text-right">{{ formatAccuracy(p.accuracy) }}</td>
                   <td class="num text-right">{{ p.correct_count }} / {{ p.answered_count }} / {{ p.total_count }}</td>
@@ -529,7 +565,6 @@ onBeforeUnmount(stopRealtime)
 .description-card {
   white-space: pre-wrap;
   line-height: 1.7;
-  white-space: pre-wrap;
 }
 
 .status-card {

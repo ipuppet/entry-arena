@@ -27,10 +27,11 @@ export function countCharacters(value) {
 }
 
 /**
- * Points per character, mirrored from backend/app/services/scoring.py.
- * Whitespace adds no points; harder characters earn more.
+ * Relative weight units per character, mirrored from
+ * backend/app/services/scoring.py.  Ten units equal one point, so the ratios
+ * between character types stay the same while scores stay small.
  */
-export function characterPoints(char) {
+export function characterWeightUnits(char) {
   if (!char || /\s/u.test(char)) return 0
   if (/\p{Nd}/u.test(char)) return 6
   if (/\p{Ll}/u.test(char)) return 7
@@ -41,12 +42,22 @@ export function characterPoints(char) {
   return 7
 }
 
-/** Points earned by a fully correct cell, weighted by typing difficulty. */
+const SCORE_UNIT = 10
+
+/** Format a one-decimal score without trailing zeros (2.8, 3, 0). */
+export function formatScore(value) {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n)) return '0'
+  return String(Math.round(n * 10) / 10)
+}
+
+/** Points earned by a fully correct cell (weighted units / 10). */
 export function cellPoints(value) {
-  return Array.from(String(value ?? '')).reduce(
-    (sum, char) => sum + characterPoints(char),
+  const units = Array.from(String(value ?? '')).reduce(
+    (sum, char) => sum + characterWeightUnits(char),
     0
   )
+  return Math.round((units / SCORE_UNIT) * 10) / 10
 }
 
 export function columnsText(columns) {

@@ -152,12 +152,22 @@ def me():
 @login_required
 def update_preferences():
     data = json_body()
-    if "show_error_hints" not in data:
-        raise ApiError("VALIDATION_ERROR", "缺少 show_error_hints", 400)
-    value = data["show_error_hints"]
-    if not isinstance(value, bool):
-        raise ApiError("VALIDATION_ERROR", "show_error_hints 必须是布尔值", 400)
-    current_user.show_error_hints = value
+    updates: dict[str, bool] = {}
+    for key in ("show_error_hints", "allow_answer_revision"):
+        if key not in data:
+            continue
+        value = data[key]
+        if not isinstance(value, bool):
+            raise ApiError("VALIDATION_ERROR", f"{key} 必须是布尔值", 400)
+        updates[key] = value
+    if not updates:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            "缺少偏好设置（show_error_hints 或 allow_answer_revision）",
+            400,
+        )
+    for key, value in updates.items():
+        setattr(current_user, key, value)
     db.session.commit()
     return jsonify({"user": current_user.to_dict()})
 

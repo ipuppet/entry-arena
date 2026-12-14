@@ -6,8 +6,10 @@ exact same judgement, speed and threshold calculation.
 Scoring rules:
 - Every cell is judged on its own; there is no row-level correct/wrong flag.
 - A correct cell earns difficulty-weighted points for each non-whitespace
-  character in its target: digits/punctuation 6, lowercase letters 7,
-  uppercase letters/symbols 9, CJK and other letters 14, other characters 7.
+  character in its target.  The relative weights are 6 for digits/punctuation,
+  7 for lowercase letters, 9 for uppercase letters/symbols, 14 for CJK and
+  other letters and 7 for remaining characters; 10 weight units equal 1 point,
+  so a character is worth 0.6 / 0.7 / 0.9 / 1.4 points respectively.
 - Wrong or unanswered cells earn 0 points.
 """
 
@@ -16,9 +18,11 @@ from __future__ import annotations
 import unicodedata
 
 
-# Points per character, grouped by input difficulty.  The values are integer
-# so cell scores stay deterministic and are easy to explain in the UI.
-CHARACTER_POINTS = {
+# Relative weight units per character, grouped by input difficulty.  Scores
+# are the weighted sum divided by ``SCORE_UNIT`` so the magnitudes stay small
+# for long question sets while the ratios between character types are
+# unchanged.  Working in integer units keeps one-decimal scores exact.
+CHARACTER_WEIGHT_UNITS = {
     "digit": 6,        # 0-9 and other decimal digits: fast on a numeric row
     "lower": 7,        # lowercase letters
     "upper": 9,        # uppercase letters need Shift / Caps Lock
@@ -28,44 +32,59 @@ CHARACTER_POINTS = {
     "other": 7,
 }
 
+# Weight units per point.  Scores are reported with one decimal place
+# (0.6 / 0.7 / 0.9 / 1.4 points per character).
+SCORE_UNIT = 10
+
 
 def _count_chars(value) -> int:
     """Count typed non-whitespace Unicode characters."""
     return len("".join(str(value or "").split()))
 
 
-def char_points(char: str) -> int:
+def _char_weight_units(char: str) -> int:
+    """Relative weight units for one character (see SCORE_UNIT)."""
+    if not char or char.isspace():
+        return 0
+    category = unicodedata.category(char)
+    if category == "Nd":
+        return CHARACTER_WEIGHT_UNITS["digit"]
+    if category == "Ll":
+        return CHARACTER_WEIGHT_UNITS["lower"]
+    if category == "Lu":
+        return CHARACTER_WEIGHT_UNITS["upper"]
+    if category.startswith("L"):
+        return CHARACTER_WEIGHT_UNITS["other_letter"]
+    if category.startswith("P"):
+        return CHARACTER_WEIGHT_UNITS["punctuation"]
+    if category.startswith("S"):
+        return CHARACTER_WEIGHT_UNITS["symbol"]
+    return CHARACTER_WEIGHT_UNITS["other"]
+
+
+def units_to_points(units: int) -> float:
+    """Convert integer weight units into the displayed one-decimal score."""
+    return round(units / SCORE_UNIT, 1)
+
+
+def char_points(char: str) -> float:
     """Points for one character, based on how hard it is to type.
 
     Classification uses Unicode general categories so full-width digits and
     non-CJK scripts are handled consistently instead of relying on a hard-coded
     range of Chinese characters.  Whitespace adds no points.
     """
-    if not char or char.isspace():
-        return 0
-    category = unicodedata.category(char)
-    if category == "Nd":
-        return CHARACTER_POINTS["digit"]
-    if category == "Ll":
-        return CHARACTER_POINTS["lower"]
-    if category == "Lu":
-        return CHARACTER_POINTS["upper"]
-    if category.startswith("L"):
-        return CHARACTER_POINTS["other_letter"]
-    if category.startswith("P"):
-        return CHARACTER_POINTS["punctuation"]
-    if category.startswith("S"):
-        return CHARACTER_POINTS["symbol"]
-    return CHARACTER_POINTS["other"]
+    return units_to_points(_char_weight_units(char))
 
 
-def cell_points(target) -> int:
+def cell_points(target) -> float:
     """Points earned by a fully correct cell, weighted by typing difficulty.
 
     Each non-whitespace character is scored individually (see
     :func:`char_points`); the target must be entered exactly to earn points.
     """
-    return sum(char_points(char) for char in str(target or ""))
+    units = sum(_char_weight_units(char) for char in str(target or ""))
+    return units_to_points(units)
 
 
 def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = None) -> dict:
@@ -86,10 +105,16 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         index < len(input_values) and input_values[index] == target
         for index, target in enumerate(target_values)
     ]
-    field_points = [cell_points(target) for target in target_values]
+    field_units = [
+        sum(_char_weight_units(char) for char in target) for target in target_values
+    ]
+    field_points = [units_to_points(units) for units in field_units]
+    earned_units = [
+        units if correct else 0
+        for units, correct in zip(field_units, fields_correct)
+    ]
     earned_points = [
-        points if correct else 0
-        for points, correct in zip(field_points, fields_correct)
+        units_to_points(units) for units in earned_units
     ]
     chars = sum(
         min(_count_chars(value), _count_chars(target))
@@ -100,7 +125,7 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         "fields_correct": fields_correct,
         "field_points": field_points,
         "earned_points": earned_points,
-        "points": sum(earned_points),
+        "points": units_to_points(sum(earned_units)),
         "elapsed_ms": elapsed_ms,
         "chars": chars,
     }
@@ -125,16 +150,19 @@ def summarize(
     """
     correct = 0
     answered = 0
-    raw_score = 0
+    raw_units = 0
     for result in results:
         fields = result["fields_correct"]
         answered += len(fields)
         correct += sum(1 for ok in fields if ok)
-        raw_score += sum(result["earned_points"])
+        raw_units += sum(
+            int(round(points * SCORE_UNIT)) for points in result["earned_points"]
+        )
     wrong = answered - correct
     accuracy = round(correct / answered, 4) if answered else 0.0
     total_chars = sum(int(result.get("chars", 0)) for result in results)
     speed_cpm = int(round(total_chars * 60000 / duration_ms)) if duration_ms > 0 else 0
+    raw_score = units_to_points(raw_units)
     return {
         "total_count": total_count,
         "answered_count": answered,
@@ -160,5 +188,9 @@ def apply_thresholds(summary: dict, min_speed_cpm, min_accuracy) -> dict:
     required_speed = int(min_speed_cpm or 0)
     required_accuracy = float(min_accuracy or 0.0)
     met = speed >= required_speed and accuracy >= required_accuracy
-    raw_score = int(summary["raw_score"])
-    return {"threshold_met": met, "score": raw_score if met else 0, "raw_score": raw_score}
+    raw_score = round(float(summary["raw_score"]), 1)
+    return {
+        "threshold_met": met,
+        "score": raw_score if met else 0.0,
+        "raw_score": raw_score,
+    }

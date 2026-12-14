@@ -19,9 +19,11 @@ const pwForm = ref({ current_password: '', new_password: '', confirm: '' })
 const showPrefsModal = ref(false)
 const prefsSaving = ref(false)
 const prefShowErrorHints = ref(true)
+const prefAllowRevision = ref(false)
 
 function openPrefsModal() {
   prefShowErrorHints.value = auth.user?.show_error_hints !== false
+  prefAllowRevision.value = auth.user?.allow_answer_revision === true
   showPrefsModal.value = true
 }
 
@@ -34,7 +36,10 @@ async function savePreferences() {
   if (prefsSaving.value) return
   prefsSaving.value = true
   try {
-    await auth.updatePreferences({ show_error_hints: prefShowErrorHints.value })
+    await auth.updatePreferences({
+      show_error_hints: prefShowErrorHints.value,
+      allow_answer_revision: prefAllowRevision.value,
+    })
     showPrefsModal.value = false
     notify('偏好设置已保存', 'success')
   } catch {
@@ -205,12 +210,19 @@ async function handleLogout() {
           <label class="pref-option" for="pref-error-hints">
             <input id="pref-error-hints" v-model="prefShowErrorHints" type="checkbox" />
             <span>
-              <strong>练习时提示输入错误的单元格</strong>
-              <small class="muted">开启后，提交每行时立即用红色标出错误单元格并保留输入值；关闭后完成行只用中性色显示，结束后仍可查看详细结果。</small>
+              <strong>练习时提示输入错误的位置</strong>
+              <small class="muted">开启后，提交每行时立即用红色标出错误项并保留输入值；关闭后完成行只用中性色显示，结束后仍可查看详细结果。</small>
+            </span>
+          </label>
+          <label class="pref-option" for="pref-allow-revision">
+            <input id="pref-allow-revision" v-model="prefAllowRevision" type="checkbox" />
+            <span>
+              <strong>练习时允许退回修改已提交的题目</strong>
+              <small class="muted">开启后，答题过程中可点击已完成题目旁的「修改」返回并重新编辑该行，保存后按新输入重新计分；关闭后每行提交后不能再修改。</small>
             </span>
           </label>
           <p class="muted small">
-            该偏好用于普通练习和未设置提示选项的比赛。比赛创建者设置了比赛级提示选项时，将以比赛设置为准。
+            以上偏好用于普通练习和未单独设置对应选项的比赛。比赛创建者设置了比赛级选项时，将以比赛设置为准。
           </p>
           <div class="actions" style="margin-top: 18px">
             <button class="btn btn-primary" type="submit" :disabled="prefsSaving">

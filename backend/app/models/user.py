@@ -30,6 +30,11 @@ class User(UserMixin, db.Model):
     # Whether practice / competition attempts should highlight wrong cells
     # immediately after each committed row.
     show_error_hints = db.Column(db.Boolean, nullable=False, default=True)
+    # Whether an attempt may reopen an already committed row and change it
+    # before the session is finished.  Competitions can override this.
+    allow_answer_revision = db.Column(
+        db.Boolean, nullable=False, default=False, server_default="0"
+    )
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
@@ -61,6 +66,7 @@ class User(UserMixin, db.Model):
             "role": self.role,
             "is_active": self.is_active,
             "show_error_hints": bool(self.show_error_hints),
+            "allow_answer_revision": bool(self.allow_answer_revision),
             "created_at": to_iso(self.created_at),
         }
 

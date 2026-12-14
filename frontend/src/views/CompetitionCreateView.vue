@@ -24,6 +24,7 @@ const minSpeed = ref(0)
 const minAccuracyPercent = ref(0)
 const selectedColumnKeys = ref([])
 const hintMode = ref('inherit')
+const revisionMode = ref('inherit')
 
 const selectedSet = computed(() => sets.value.find((s) => s.uuid === bankUuid.value) || null)
 
@@ -78,6 +79,12 @@ async function load() {
           : c.show_error_hints
             ? 'true'
             : 'false'
+      revisionMode.value =
+        c.allow_answer_revision === null || c.allow_answer_revision === undefined
+          ? 'inherit'
+          : c.allow_answer_revision
+            ? 'true'
+            : 'false'
       const available = (sets.value.find((s) => s.uuid === bankUuid.value)?.columns || []).map(
         (col) => col.key
       )
@@ -101,6 +108,8 @@ function payload() {
     min_accuracy: cleanAccuracy(),
     column_keys: selectedColumnKeys.value,
     show_error_hints: hintMode.value === 'inherit' ? null : hintMode.value === 'true',
+    allow_answer_revision:
+      revisionMode.value === 'inherit' ? null : revisionMode.value === 'true',
   }
 }
 
@@ -146,10 +155,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>{{ isEdit ? '编辑比赛' : '新建比赛' }}</h1>
-        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），并可设置是否提示错误单元格（设置后覆盖参赛者个人偏好），低于最低录入速度或最低正确率时，本次比赛得分记为 0 分。</p>
-      </div>
-      <div class="actions">
-        <RouterLink class="btn" :to="isEdit ? `/competitions/${uuid}` : '/competitions'">返回</RouterLink>
+        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），并可设置是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好），低于最低录入速度或最低正确率时，本次比赛得分记为 0 分。</p>
       </div>
     </div>
 
@@ -212,14 +218,26 @@ onMounted(load)
       </div>
 
       <div class="form-row">
-        <label class="form-label" for="comp-hints">错误单元格提示</label>
+        <label class="form-label" for="comp-hints">错误项提示</label>
         <select id="comp-hints" v-model="hintMode" class="select" style="max-width: 520px">
           <option value="inherit">跟随参赛者个人偏好（默认）</option>
-          <option value="true">提示错误单元格（覆盖个人设置）</option>
-          <option value="false">不提示错误单元格（覆盖个人设置）</option>
+          <option value="true">提示错误项（覆盖个人设置）</option>
+          <option value="false">不提示错误项（覆盖个人设置）</option>
         </select>
         <div class="form-hint">
-          选择提示时，参赛者提交每行后会立即看到错误单元格标红；选择不提示时，答题过程中不显示逐格对错颜色，结束后仍可查看完整结果。
+          选择提示时，参赛者提交每行后会立即看到错误项标红；选择不提示时，答题过程中不显示逐项对错颜色，结束后仍可查看完整结果。
+        </div>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="comp-revision">退回修改</label>
+        <select id="comp-revision" v-model="revisionMode" class="select" style="max-width: 520px">
+          <option value="inherit">跟随参赛者个人偏好（默认）</option>
+          <option value="true">允许退回修改（覆盖个人设置）</option>
+          <option value="false">提交后不可修改（覆盖个人设置）</option>
+        </select>
+        <div class="form-hint">
+          允许时，参赛者可通过已完成题目旁的「修改」返回并重新编辑该行，再提交保存；不允许时每行提交后不能再改。比赛开始后该设置锁定。
         </div>
       </div>
 

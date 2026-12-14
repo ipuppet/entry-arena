@@ -159,6 +159,19 @@ function removeColumn(index) {
     .join('\n')
 }
 
+function onQuestionsKeydown(event) {
+  if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+    return
+  }
+  if (event.isComposing) return
+  // 在题目文本框内按 Tab 应插入列分隔符，而不是把焦点移到下一个控件。
+  // Shift+Tab 仍保留浏览器原生的焦点回退行为。
+  event.preventDefault()
+  const el = event.target
+  el.setRangeText('\t', el.selectionStart, el.selectionEnd, 'end')
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
 async function loadBank() {
   if (!currentUuid.value) return
   loading.value = true
@@ -238,9 +251,6 @@ onMounted(loadBank)
           行顺序即练习顺序，题目允许重复。
         </p>
       </div>
-      <div class="actions">
-        <RouterLink class="btn" to="/banks">返回我的题库</RouterLink>
-      </div>
     </div>
 
     <div v-if="loading" class="card loading-block"><span class="spinner"></span>加载题库…</div>
@@ -248,7 +258,7 @@ onMounted(loadBank)
     <div v-else-if="locked" class="card">
       <h2>无法编辑</h2>
       <p>{{ lockedMessage }}</p>
-      <RouterLink class="btn btn-primary" to="/banks">返回我的题库</RouterLink>
+      <RouterLink class="btn btn-primary" to="/banks">返回题库</RouterLink>
     </div>
 
     <div v-else class="card">
@@ -273,9 +283,10 @@ onMounted(loadBank)
       <div class="form-row" style="max-width: 280px">
         <label class="form-label" for="bank-vis">可见性</label>
         <select id="bank-vis" v-model="visibility" class="select">
-          <option value="public">公开（审核通过后所有用户可用）</option>
-          <option value="private">私有（审核通过后仅自己可用）</option>
+          <option value="public">公开（所有用户可查看和练习）</option>
+          <option value="private">私有（仅自己可用）</option>
         </select>
+        <div class="form-hint">可见性可随时在题库列表中切换，无需重新审核；题目内容仍在提交审核后锁定。</div>
       </div>
 
       <div class="form-row">
@@ -334,14 +345,16 @@ onMounted(loadBank)
           style="min-height: 240px"
           spellcheck="false"
           :placeholder="questionsPlaceholder"
+          @keydown="onQuestionsKeydown"
         ></textarea>
         <div class="form-hint">
           共 {{ parsed.rows.length }} 道有效题目
           <template v-if="parsed.invalid.length">
             · <span class="form-error" style="display: inline">{{ parsed.invalid.length }} 行格式有误</span>
           </template>
-          · 每格内容 1–{{ MAX_CELL_LENGTH }} 个字，可包含数字、字母、中文、空格和标点（不能包含 Tab 或换行）
+          · 每项内容 1–{{ MAX_CELL_LENGTH }} 个字，可包含数字、字母、中文、空格和标点（不能包含 Tab 或换行）
         </div>
+        <div class="form-hint">在题目框内按 Tab 会插入制表符（切换列），不会跳到其他控件；按 Shift+Tab 可离开文本框。</div>
         <div v-if="parsed.invalid.length" class="form-error">
           <div v-for="item in parsed.invalid.slice(0, 5)" :key="item.line">
             第 {{ item.line }} 行：{{ item.reason }}（「{{ item.text.slice(0, 30) }}」）

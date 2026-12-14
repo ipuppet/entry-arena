@@ -56,11 +56,11 @@
 
 ### GET `/api/auth/me`
 
-需登录。返回 `{ "user": { "uuid", "username", "nickname", "branch", "role", "is_active", "show_error_hints", "created_at" } }`；未登录返回 `401 UNAUTHORIZED`。`show_error_hints` 是用户的错误单元格提示偏好，默认 `true`。
+需登录。返回 `{ "user": { "uuid", "username", "nickname", "branch", "role", "is_active", "show_error_hints", "allow_answer_revision", "created_at" } }`；未登录返回 `401 UNAUTHORIZED`。`show_error_hints` 是用户的错误单元格提示偏好，默认 `true`；`allow_answer_revision` 控制普通练习中是否允许退回修改已提交的题目，默认 `false`。
 
 ### PATCH `/api/auth/preferences`
 
-需登录。请求 `{ "show_error_hints": false }`（字段必填且必须是布尔值，否则 `400 VALIDATION_ERROR`）。更新当前用户偏好并返回 `200 { "user": {...} }`。该偏好用于普通练习，以及未设置比赛级提示策略的比赛中。
+需登录。请求 `{ "show_error_hints": false, "allow_answer_revision": true }`，至少提供一个字段，每个字段必须是布尔值（否则 `400 VALIDATION_ERROR`）。更新当前用户偏好并返回 `200 { "user": {...} }`。这些偏好用于普通练习，以及未设置对应比赛级策略的比赛中。
 
 ### POST `/api/auth/change-password`
 
@@ -100,9 +100,9 @@
 
 `columns` 每项是 `{key, header}`：`key` 是稳定列标识（创建时可由客户端提供 `^[A-Za-z][A-Za-z0-9_-]{0,31}$`，不提供则服务端生成 `col_<8位hex>`；更新时保留旧 key 以维持历史关联），`header` 是展示表头。`questions[].values` 按 `columns` 的位置对齐。`owner` 出现在创建/详情/审核列表；`questions` / `reviewer` 出现在详情类接口。`is_competition_set` 表示题库已被管理员指定为比赛套题（只有 `approved + public` 才能被指定）。
 
-### GET `/api/banks?scope=available|mine&page=&page_size=`
+### GET `/api/banks?scope=available|mine|all&page=&page_size=`
 
-需登录。`available`：所有 `approved + public` 题库；`mine`：当前用户拥有的任意状态题库。
+需登录。`available`：所有 `approved + public` 题库；`mine`：当前用户拥有的任意状态题库；`all`：所有 `approved + public` 题库加上当前用户拥有的任意状态题库（题库页使用，含 `owner`）。
 
 ### POST `/api/banks`
 
@@ -114,7 +114,7 @@
 
 ### PUT `/api/banks/{uuid}`
 
-仅创建者，且状态为 `draft` 或 `rejected`（否则 `403` / `409 BANK_LOCKED`）。可改 `name`、`description`、`visibility`；列定义与题目内容必须通过 `PUT /api/banks/{uuid}/questions` 一并替换（见下）。
+仅创建者。`name`、`description` 只能在状态为 `draft` 或 `rejected` 时修改（否则 `409 BANK_LOCKED`）；`visibility` 可随时单独修改，不触发重新审核，也不会改变审核状态。设为私有后自动取消比赛套题标记；若题库正被已发布或进行中的比赛使用，返回 `409 BANK_IN_USE`。列定义与题目内容必须通过 `PUT /api/banks/{uuid}/questions` 一并替换（见下）。
 
 ### DELETE `/api/banks/{uuid}`
 
@@ -190,6 +190,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
     "score": 0, "raw_score": 0, "accuracy": 0.0, "speed_cpm": 0, "total_chars": 0,
     "threshold_met": true, "min_speed_cpm": null, "min_accuracy": null,
     "duration_ms": 0, "status": "in_progress", "competition": null,
+    "show_error_hints": true, "allow_answer_revision": false,
     "started_at": "…", "finished_at": null, "created_at": "…"
   },
   "columns": [ { "key": "…", "header": "姓名" }, { "key": "…", "header": "金额" } ],
@@ -197,7 +198,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 }
 ```
 
-- **预览**：请求 `{ "bank_uuid": "…", "preview": true, "column_keys": [...]? }`。创建者（或管理员）可预览任意状态题库；返回 `{ "preview": true, "bank": {...}, "columns": [...], "questions": [...] }`，**不创建 session、不计分、不入库**。预览同样支持按列筛选、默认全选。
+- **预览**：请求 `{ "bank_uuid": "…", "preview": true, "column_keys": [...]? }`。创建者（或管理员）可预览任意状态题库，其他用户可预览所有公开且已通过的题库；返回 `{ "preview": true, "bank": {...}, "columns": [...], "questions": [...] }`，**不创建 session、不计分、不入库**。预览同样支持按列筛选、默认全选。
 
 ### POST `/api/practice/sessions/{uuid}/finish`
 
@@ -216,20 +217,20 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 - 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格错误即得 0 分；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记；不存在整行 `is_correct`，正确率、得分与历史统计都只按单元格计算。
 - `elapsed_ms` 可空或 0–24h 整数，仅作展示，超过服务端测得总用时会被截断；请求中的 `duration_ms` 被忽略（旧客户端仍可发送，不参与计分）。
 - 计时：`duration_ms = now - session.started_at`（服务端 UTC 时间），因此客户端无法通过提交较小的时长来放大速度。
-- 计分：`cell_points(target) = Σ char_points(字符)`，按输入难度加权：数字与标点 6 分、小写字母 7 分、大写字母与符号 9 分、汉字等其他文字 14 分、其余字符 7 分（空白不计）。正确单元格得 `field_points` 对应的 `earned_points`，错误或未作答得 0，`raw_score = Σ earned_points`。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；普通练习与比赛统一使用 `accuracy = round(correct_count / answered_count, 4)`，未作答单元格不计入正确率（全未作答为 0）。
+- 计分：`cell_points(target) = Σ char_points(字符)`，按输入难度加权；内部权重单位为数字与标点 6、小写字母 7、大写字母与符号 9、汉字等其他文字 14、其余字符 7（空白不计），每 10 权重单位折算 1 分（保留 1 位小数），即 0.6 / 0.7 / 0.9 / 1.4 / 0.7 分。正确单元格得 `field_points` 对应的 `earned_points`，错误或未作答得 0，`raw_score = Σ earned_points`。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；普通练习与比赛统一使用 `accuracy = round(correct_count / answered_count, 4)`，未作答单元格不计入正确率（全未作答为 0）。
 - **速度**：`speed_cpm = round(total_chars × 60000 / duration_ms)`；`total_chars` 是已提交的所选列输入去掉所有空白后的 Unicode 字符数（数字、字母、中文、标点均计入），但每个单元格最多只计其目标值非空白字符数（`min(输入字符数, 目标字符数)`），超长错误输入不能放大速度；`duration_ms<=0` 时速度为 0。
 - **比赛阈值**：仅比赛 session 应用。`speed_cpm >= min_speed_cpm` 且 `accuracy >= min_accuracy` 时 `threshold_met=true`、`score=raw_score`；否则 `threshold_met=false`、`score=0`，`raw_score` 保留。普通练习 `threshold_met` 恒为 `true`、`score=raw_score`。
-- 响应 `200 { "session": { ..., "status": "finished", "finished_at": "…", "answers": [ { "seq", "target_values": [...], "input_values": [...] | null, "fields_correct": [bool...], "field_points": [int...], "earned_points": [int...], "elapsed_ms", "answered" } ] } }`；`session.columns` 同样是本次使用的列快照。未作答的题目 `input_values=null`、`fields_correct=[]`、`earned_points=[]`。
+- 响应 `200 { "session": { ..., "status": "finished", "finished_at": "…", "answers": [ { "seq", "target_values": [...], "input_values": [...] | null, "fields_correct": [bool...], "field_points": [float...], "earned_points": [float...], "elapsed_ms", "answered" } ] } }`；`session.columns` 同样是本次使用的列快照。未作答的题目 `input_values=null`、`fields_correct=[]`、`earned_points=[]`。
 
 ### POST `/api/practice/sessions/{uuid}/cancel`
 
 需登录且仅本人可取消（管理员也不能代取消）。仅未完成的**普通练习**可取消：成功 `200 { "ok": true }`，服务端删除该 session 及其答案，不保留历史记录，并释放未完成练习配额。已完成的练习 `409 SESSION_FINISHED`；比赛答题 `409 COMPETITION_SESSION`（比赛答题应结束提交，不能取消）。
 
-每个 session 对象还返回 `show_error_hints`（最终生效的提示策略）：比赛覆盖值为 `true`/`false` 时直接采用；否则取当前用户的个人偏好。
+每个 session 对象还返回 `show_error_hints` 与 `allow_answer_revision`（最终生效的策略）：比赛覆盖值为 `true`/`false` 时直接采用；否则取当前用户的个人偏好（`show_error_hints` 默认 `true`，`allow_answer_revision` 默认 `false`）。
 
 ### GET `/api/practice/sessions?status=&page=&page_size=`
 
-个人历史（只含自己的记录，含进行中、已完成与已放弃的会话；已取消的会话不存在），按开始时间倒序。每项为 session 字段；若属于比赛则 `competition` 为 `{uuid,title,status,show_error_hints}`。
+个人历史（只含自己的记录，含进行中、已完成与已放弃的会话；已取消的会话不存在），按开始时间倒序。每项为 session 字段；若属于比赛则 `competition` 为 `{uuid,title,status,show_error_hints,allow_answer_revision}`。
 
 ### GET `/api/practice/sessions/{uuid}`
 
@@ -262,7 +263,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
   "status": "draft | open | running | finished",
   "join_code": "2GUA2KA7",
   "min_speed_cpm": 100, "min_accuracy": 0.5,
-  "show_error_hints": null,
+  "show_error_hints": null, "allow_answer_revision": null,
   "columns": [ { "key": "col_9f2a1b3c", "header": "姓名" }, { "key": "col_7c8d9e0f", "header": "金额" } ],
   "bank_uuid": "…", "bank_name": "柜面业务录入",
   "participant_count": 2,
@@ -273,7 +274,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 }
 ```
 
-> 注意：`min_accuracy` 是 0–1 的小数（`0.5` 表示 50%），前端以百分比输入后转换为小数提交。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`，加入比赛必须提交邀请码。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置。
+> 注意：`min_accuracy` 是 0–1 的小数（`0.5` 表示 50%），前端以百分比输入后转换为小数提交。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`，加入比赛必须提交邀请码。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。
 
 `my_participant`（未加入为 `null`）：
 
@@ -296,13 +297,14 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 需登录，任何用户都可以创建（每位用户最多 100 场，`MAX_COMPETITIONS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：
 
 ```json
-{ "title": "周三擂台赛", "description": "可选", "bank_uuid": "…", "min_speed_cpm": 100, "min_accuracy": 0.5, "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"], "show_error_hints": null }
+{ "title": "周三擂台赛", "description": "可选", "bank_uuid": "…", "min_speed_cpm": 100, "min_accuracy": 0.5, "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"], "show_error_hints": null, "allow_answer_revision": null }
 ```
 
 - `title` 1–80 字；`description` ≤500；必须选择一个可用的比赛套题（否则 `409 BANK_NOT_AVAILABLE`）。
 - `min_speed_cpm` 整数 0–30000（字符/分钟），缺省 0；`min_accuracy` 0–1 小数（`0.5` = 50%），缺省 0。低于任一阈值则有效得分 0、`raw_score` 保留。
 - `column_keys` 可选，省略即全选题库所有列，默认全选；显式提供时必须是该套题的非空、无重复 key 数组（否则 `400 VALIDATION_ERROR`）。服务端保存为有序的 `columns` 快照，之后同一比赛的所有参赛者都只使用这组列。
 - `show_error_hints` 可选，缺省/`null` 表示跟随参赛者个人偏好；`true`/`false` 为比赛级覆盖，必须是布尔值或 `null`（其他类型 `400 VALIDATION_ERROR`）。
+- `allow_answer_revision` 可选，缺省/`null` 表示跟随参赛者个人偏好；`true`/`false` 为比赛级覆盖，必须是布尔值或 `null`（其他类型 `400 VALIDATION_ERROR`）。
 - 响应 `201 { "competition": {...详情} }`，初始 `draft`，生成唯一 `join_code`。
 
 ### GET `/api/competitions?scope=all|mine|joined&page=&page_size=`
@@ -325,7 +327,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### PUT `/api/competitions/{uuid}`
 
-仅创建者，仅 `draft` / `open`（否则 `409 COMPETITION_LOCKED` 或 `403`）。可改 `title`、`description`、`min_speed_cpm`、`min_accuracy`、`bank_uuid`、`column_keys`、`show_error_hints`，不要修改 `status`。省略 `column_keys` 时保留已有的列选择；如果更换了 `bank_uuid` 且未提供 `column_keys`，则默认选用新套题的全部列。`show_error_hints` 可传 `null`/`true`/`false`，省略时保留原值。响应 `{ "competition": {...} }`。
+仅创建者，仅 `draft` / `open`（否则 `409 COMPETITION_LOCKED` 或 `403`）。可改 `title`、`description`、`min_speed_cpm`、`min_accuracy`、`bank_uuid`、`column_keys`、`show_error_hints`、`allow_answer_revision`，不要修改 `status`。省略 `column_keys` 时保留已有的列选择；如果更换了 `bank_uuid` 且未提供 `column_keys`，则默认选用新套题的全部列。`show_error_hints` 与 `allow_answer_revision` 均可传 `null`/`true`/`false`，省略时保留原值。响应 `{ "competition": {...} }`。
 
 ### DELETE `/api/competitions/{uuid}`
 
@@ -333,7 +335,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/competitions/{uuid}/publish`
 
-仅创建者；`draft → open`，并自动把创建者加入参赛者。其他状态 `409 INVALID_STATUS`。响应 `{ "competition": {...} }`。
+仅创建者；`draft → open`。发布**不会**自动把创建者加入参赛者，创建者默认只主持；如需参赛，创建者需像其他用户一样通过 `POST /api/competitions/join` 凭邀请码主动加入。其他状态 `409 INVALID_STATUS`。响应 `{ "competition": {...} }`。
 
 ### POST `/api/competitions/join`
 

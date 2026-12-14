@@ -113,6 +113,17 @@ def _clean_show_error_hints(value):
     return value
 
 
+def _clean_allow_answer_revision(value):
+    """None follows each participant's preference; bool is a room override."""
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ApiError(
+            "VALIDATION_ERROR", "allow_answer_revision 必须是布尔值或 null", 400
+        )
+    return value
+
+
 def _generate_join_code() -> str:
     for _ in range(50):
         code = "".join(secrets.choice(JOIN_CODE_ALPHABET) for _ in range(JOIN_CODE_LENGTH))
@@ -307,6 +318,9 @@ def _create_competition_locked(user: User, data: dict) -> Competition:
         min_speed_cpm=_clean_min_speed(data.get("min_speed_cpm")),
         min_accuracy=_clean_min_accuracy(data.get("min_accuracy")),
         show_error_hints=_clean_show_error_hints(data.get("show_error_hints")),
+        allow_answer_revision=_clean_allow_answer_revision(
+            data.get("allow_answer_revision")
+        ),
         updated_at=utcnow(),
     )
     db.session.add(comp)
@@ -334,6 +348,10 @@ def _update_competition_locked(comp: Competition, user: User, data: dict) -> Com
         comp.min_accuracy = _clean_min_accuracy(data["min_accuracy"])
     if "show_error_hints" in data:
         comp.show_error_hints = _clean_show_error_hints(data["show_error_hints"])
+    if "allow_answer_revision" in data:
+        comp.allow_answer_revision = _clean_allow_answer_revision(
+            data["allow_answer_revision"]
+        )
     bank_changed = False
     if "bank_uuid" in data:
         bank = _eligible_set(_get_bank(data["bank_uuid"]))
@@ -384,8 +402,7 @@ def _publish_competition_locked(comp: Competition, user: User) -> Competition:
     comp.columns = _resolve_comp_columns(comp)
     comp.status = "open"
     comp.updated_at = utcnow()
-    # The creator automatically takes part; they can also simply host.
-    _ensure_participant(comp, user)
+    # The creator hosts by default and only takes part after joining explicitly.
     db.session.commit()
     return comp
 

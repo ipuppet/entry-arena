@@ -168,14 +168,15 @@ def test_competition_websocket_pushes_personalized_updates(app, make_user):
         message = json.loads(ws.receive(timeout=3))
         assert message["type"] == "competition"
         assert message["competition"]["status"] == "open"
+        assert message["competition"]["participant_count"] == 0
+        assert message["competition"]["leaderboard"] == []
 
         # A participant joining is pushed to the creator's open socket.
         assert bob.post("/api/competitions/join", json={"code": code}).status_code == 200
         message = json.loads(ws.receive(timeout=3))
-        assert message["competition"]["participant_count"] == 2
+        assert message["competition"]["participant_count"] == 1
         assert {row["user"]["username"] for row in message["competition"]["leaderboard"]} == {
-            "alice",
-            "bob",
+            "bob"
         }
 
         assert alice.post(f"/api/competitions/{uuid}/start").status_code == 200

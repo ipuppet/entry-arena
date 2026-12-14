@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from functools import wraps
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from flask import current_app
@@ -99,6 +99,24 @@ def list_mine(user: User, page: int, page_size: int) -> dict:
     return _page_banks(stmt, page, page_size, include_owner=False)
 
 
+def list_visible(user: User, page: int, page_size: int) -> dict:
+    """All public approved banks plus every bank owned by the current user."""
+    stmt = (
+        select(QuestionBank)
+        .where(
+            or_(
+                QuestionBank.owner_id == user.id,
+                and_(
+                    QuestionBank.status == "approved",
+                    QuestionBank.visibility == "public",
+                ),
+            )
+        )
+        .order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc())
+    )
+    return _page_banks(stmt, page, page_size, include_owner=True)
+
+
 def list_competition_sets() -> list[dict]:
     """Approved public banks designated by an admin as competition sets."""
     stmt = (
@@ -179,14 +197,37 @@ def create_bank(
 def update_bank(bank: QuestionBank, user: User, data: dict) -> QuestionBank:
     if bank.owner_id != user.id:
         raise ApiError("FORBIDDEN", "只有创建者可以修改题库", 403)
-    if bank.status not in ("draft", "rejected"):
+    has_content_changes = any(key in data for key in ("name", "description"))
+    if has_content_changes and bank.status not in ("draft", "rejected"):
         raise ApiError("BANK_LOCKED", "只有草稿或已驳回的题库可以编辑", 409)
     if "name" in data:
         bank.name = _clean_name(data["name"])
     if "description" in data:
         bank.description = _clean_description(data["description"])
     if "visibility" in data:
-        bank.visibility = _clean_visibility(data["visibility"])
+        visibility = _clean_visibility(data["visibility"])
+        if visibility == "private" and bank.visibility != "private":
+            # Changing visibility never re-opens content review, but it must
+            # not pull a bank out from under a published/running competition.
+            from app.services.competition_service import competition_guard
+
+            with competition_guard():
+                db.session.refresh(bank)
+                if bank.owner_id != user.id:
+                    raise ApiError("FORBIDDEN", "只有创建者可以修改题库", 403)
+                if _live_competition_count(bank.id):
+                    raise ApiError(
+                        "BANK_IN_USE",
+                        "该题库正被已发布或进行中的比赛使用，暂时不能设为私有",
+                        409,
+                    )
+                bank.visibility = visibility
+                # A private bank can no longer be selected for new
+                # competitions; the admin may designate it again when public.
+                bank.is_competition_set = False
+                bank.updated_at = utcnow()
+        else:
+            bank.visibility = visibility
     db.session.commit()
     return bank
 

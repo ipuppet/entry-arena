@@ -1,0 +1,178 @@
+# 录入竞技场（entry-arena）
+
+业务录入练习与竞赛系统：Flask 后端 + Vue 3 前端 + SQLite，前后端独立部署。支持自定义列题库、管理员审核、按列练习、练习历史、比赛模式（WebSocket 实时排行榜）与个人统计。
+
+详细接口见 [docs/api.md](./docs/api.md)，关键实现说明见 [docs/decisions.md](./docs/decisions.md)。
+
+## 功能
+
+- **认证**：注册、登录、退出、登录后修改密码；用户名不区分大小写；修改/重置密码或禁用账号会立即吊销旧会话和 30 天记住登录 Cookie；管理员可启用/禁用、调整角色、重置用户密码。登录后可在「偏好设置」中控制错误单元格提示。登录/注册/邀请码/改密尝试有原子滑动窗口限流；支持 `TRUSTED_PROXY_HOPS` 适配可信反向代理。
+- **题库**：任何用户可创建公开或私有题库，自定义 1–12 列表头与每列内容，题库至少 1 道题；草稿或已驳回时可编辑；提交审核、撤回、删除（历史保留）。新建题库时列编辑区为空，由创建者自行添加表头。
+- **审核**：管理员审核待处理题库，可通过或填写原因驳回；可将已通过且公开的题库指定为比赛套题。关键管理操作记入管理日志（管理页面「日志」可查）。
+- **练习**：从已通过题库开始，开始前勾选本次使用的列（默认全选、至少 1 列）；按顺序逐列、逐行录入，每个单元格独立判对（严格相等，保留前导零、内部空格与大小写）。普通练习一次使用同一题库。中途可退出保留进度，之后从首页「最近练习」或历史页继续；取消练习会删除本次未完成会话，不保存任何记录。
+- **历史与统计**：保存本次所选列、目标值和输入内容快照；每个正确单元格按字符输入难度加权计分（数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7，空白不计），未作答单元格不计入正确率，速度按已输入的非空白字符数/分钟计算（每格计入字符数不超过目标非空白长度，防止超长输入刷速度）。首页最近练习会优先显示进行中的会话，可直接继续。
+- **比赛**：创建者选择管理员指定的套题及比赛使用列（默认全选），设置最低录入速度和最低正确率，以及错误单元格提示策略（跟随参赛者个人偏好、强制提示或强制不提示，后两者覆盖个人设置）；低于任一阈值本次得分为 0，并保留原始分。流程为发布 → 凭邀请码加入（邀请码仅创建者/管理员可见）→ 开始 → 每人一次答题 → 结束并查看排行榜。比赛答题中途也可退出后继续，但比赛答题不能取消。比赛与普通练习使用同一单元格级评分与正确率算法（按已作答单元格计算，未作答不计入）；用时由服务端按开始答题时间计算，前端提交的 `duration_ms` 不再参与计分。比赛详情、报名和结束后的排行榜通过 WebSocket 实时刷新。
+
+## 技术栈
+
+- 后端：Python、Flask、Flask-SQLAlchemy、Flask-Migrate、Flask-Login、SQLite（WAL）、Flask-Sock、Gunicorn（gthread）
+- 前端：Vue 3、Vite、Vue Router、Pinia、Axios
+- Python 依赖管理：uv（`pyproject.toml` + `uv.lock`）
+- 测试：pytest
+
+```txt
+backend/
+  app/                 Flask API 应用（models / services / api / cli / realtime），不托管前端
+  migrations/          Alembic 迁移（单一初始基线 0001_initial，覆盖全部当前表结构）
+  tests/               精简的后端测试
+  wsgi.py              应用入口（加载 backend/.env）
+  pyproject.toml       Python 项目配置（运行时依赖 + dev 依赖）
+  uv.lock              锁定全部 Python 依赖（uv 管理）
+  .env.example         环境变量示例
+frontend/
+  src/api/             Axios 实例与 API/WebSocket 地址解析
+  src/stores/          auth / practice 状态
+  src/views/           登录、注册、题库、练习、历史、比赛、管理员页面
+  src/router/          路由与守卫
+scripts/
+  build.sh             构建独立前端到 frontend/dist
+  dev.sh               开发模式：Flask(:5000) + Vite(:5173，代理 /api 与 WebSocket)
+  start.sh             后端生产模式：迁移 + Gunicorn(:8000，默认仅本机 127.0.0.1)
+compose.yml            Docker Compose 一键部署（前端默认 http://localhost:8080）
+.env.example           Compose 配置示例（复制为根目录 .env 使用）
+backend/Dockerfile     后端镜像：迁移、初始化管理员、Gunicorn
+frontend/Dockerfile    前端多阶段构建 + Nginx 同源代理
+docs/                  api.md / decisions.md
+```
+
+## 快速开始
+
+环境要求：使用 Docker Compose 部署只需 Docker Engine 与 Compose v2；本地开发需要 Python ≥ 3.11、Node.js ≥ 20 与 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
+
+### 1. Docker Compose 一键部署（推荐）
+
+```bash
+cp .env.example .env          # 可选：修改端口或预先设置管理员初始密码
+docker compose up -d --build
+# 打开 http://localhost:8080
+```
+
+- 默认前端端口为 **8080**（只将前端端口映射到宿主机），不占用 80；修改根目录 `.env` 的 `FRONTEND_PORT` 即可换端口。默认监听 `0.0.0.0`，只允许本机访问可设 `FRONTEND_BIND=127.0.0.1`。后端 8000 只在 Compose 内部网络暴露。
+- 首次启动会自动执行数据库迁移，并在数据卷中生成、持久化 `SECRET_KEY`。若数据库中没有管理员，会按 `ADMIN_USERNAME`（默认 `admin`）创建管理员：在首次启动前于根目录 `.env` 设置 `ADMIN_PASSWORD` 即可使用指定初始密码；未设置时会随机生成并打印到后端容器日志：
+
+  ```bash
+  docker compose logs backend | grep "管理员初始密码"
+  ```
+
+  管理员创建后，再修改 `ADMIN_PASSWORD` 不会重置已有账号密码；请登录后在右上角「修改密码」中修改初始密码。
+- 需要内置示例题库时，在首次启动前设置 `SEED_DEMO=true`（默认关闭）。
+- SQLite 数据库、自动生成的密钥都保存在命名数据卷 `entry-arena-backend-data` 的 `/data` 中。`docker compose down` 不会删除数据；`docker compose down -v` 会清空全部数据。
+- 前端 Nginx 提供 SPA 静态文件与 history 路由回退，并将 `/api/`（含 WebSocket `Upgrade`）同源代理到后端的 `backend:8000`，因此浏览器无需配置跨域来源。Compose 已设置 `TRUSTED_PROXY_HOPS=1`。
+- 更新代码：`docker compose up -d --build`；查看状态/日志：`docker compose ps`、`docker compose logs -f backend`。
+- Compose 自身提供 HTTP。对公网部署时建议在外层再放 HTTPS 反向代理，并设置 `SESSION_COOKIE_SECURE=true`、`FRONTEND_ORIGINS=https://你的域名`。
+
+### 2. 后端准备
+
+```bash
+cd backend
+uv sync --locked
+cp .env.example .env
+python3 -c 'import secrets; print(secrets.token_hex(32))'   # 将输出写入 .env 的 SECRET_KEY
+FLASK_APP=wsgi uv run flask db upgrade
+FLASK_APP=wsgi uv run flask create-admin --username admin --password '<强密码>'
+# 可选：三列示例题库（自动标记为比赛套题）
+FLASK_APP=wsgi uv run flask seed-demo --admin-password '<强密码>'
+# 可选：随机密码的演示普通用户
+FLASK_APP=wsgi uv run flask seed-demo-user
+```
+
+uv 会根据 `pyproject.toml` 创建/复用 `backend/.venv`，并按 `uv.lock` 安装依赖；`uv run` 会自动确保环境与锁文件一致。升级依赖时使用 `uv lock --upgrade`，提交更新后的 `uv.lock`。
+
+### 3. 开发模式
+
+```bash
+./scripts/dev.sh        # 自动安装依赖并迁移数据库
+# 打开 http://127.0.0.1:5173
+```
+
+### 4. 生产模式（手动前后端独立部署）
+
+```bash
+# 后端：只提供 /api 与比赛 WebSocket，不再托管前端静态文件
+FRONTEND_ORIGINS=https://trainer.example.com ./scripts/start.sh
+# 默认 127.0.0.1:8000；如需让局域网访问，显式设置 HOST=0.0.0.0
+
+# 前端：构建时将 API 地址写入产物，然后独立部署 frontend/dist
+cd frontend
+VITE_API_BASE_URL=https://api.example.com/api npm run build
+# 把 dist/ 交给 Nginx、对象存储/CDN 等静态站点托管；history 路由回退到 index.html
+```
+
+- 前端与后端不同源时，后端用 `FRONTEND_ORIGINS` 列出前端完整来源（逗号分隔）；该配置同时控制 CORS（含凭证）、修改类请求 Origin 校验和 WebSocket 握手校验。`CSRF_TRUSTED_ORIGINS` 仍作为兼容别名。
+- 跨站部署（例如 `app.example.com` → `api.example.com` 且属于不同站点）需要 HTTPS，并设置 `SESSION_COOKIE_SAMESITE=None`、`SESSION_COOKIE_SECURE=true`，否则浏览器不会携带 Session Cookie；同站不同端口/子域可保持默认 `Lax`。
+- 若通过 Nginx 把前端的 `/api` 反向代理到后端（同源部署），构建时保持 `VITE_API_BASE_URL=/api`，并确保代理配置了 WebSocket `Upgrade`/`Connection` 头。Nginx 与前端托管需自行配置 CSP，至少允许连接 API 的 HTTPS/WSS 来源（例如 `connect-src 'self' https://api.example.com wss://api.example.com`）；Flask 响应上的 CSP 只作用于 API 响应，不会保护独立部署的前端页面。
+- 后端 WebSocket 通知、限流、线程锁都在进程内，`scripts/start.sh` 固定 **1 个 worker + 多线程**（`THREADS`，默认 64）；每个打开的 WebSocket 占用一个线程。默认每个用户最多 4 个、全局最多 32 个 WebSocket（可配置）；多 worker/多实例部署需更换为共享消息总线、限流存储与锁（如 Redis）。
+- 放在 Nginx 等反向代理后面时，将 `TRUSTED_PROXY_HOPS` 设为代理层数（例如 1）以使用 `X-Forwarded-For/Proto/Host`；直连部署保持默认 `0`，不要信任客户端伪造的转发头。
+
+手动运行时的可用环境变量：`HOST`、`PORT`、`THREADS`（start.sh）、`BACKEND_PORT`、`FRONTEND_PORT`（dev.sh）、`VITE_API_BASE_URL`（前端构建）。
+
+## 环境变量（`backend/.env` 或 Shell）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `SECRET_KEY` | 无默认值（启动校验） | 必须配置至少 32 位高随机性字符串；缺失或占位值启动即失败，轮换后旧会话全部失效 |
+| `DATABASE_URL` | `sqlite:///backend/instance/entry-arena.db` | SQLAlchemy 连接串 |
+| `FLASK_DEBUG` | `0` | 开发调试开关，生产保持 `0` |
+| `SESSION_COOKIE_SECURE` | `false` | HTTPS 下设为 `true` |
+| `SESSION_COOKIE_SAMESITE` | `Lax` | 跨站独立前端部署设为 `None`（需 HTTPS 与 Secure） |
+| `REMEMBER_COOKIE_SAMESITE` | 跟随 `SESSION_COOKIE_SAMESITE` | 「记住我」Cookie 的 SameSite |
+| `REMEMBER_COOKIE_SECURE` | 跟随 `SESSION_COOKIE_SECURE` | 「记住我」Cookie 的 Secure 标记，默认 30 天 |
+| `FRONTEND_ORIGINS` | 空 | 独立前端完整来源，逗号分隔；用于 CORS、请求/WS Origin 校验 |
+| `CSRF_TRUSTED_ORIGINS` | 空 | 兼容别名，语义同 `FRONTEND_ORIGINS` |
+| `TRUSTED_PROXY_HOPS` | `0` | 可信反向代理层数；>0 时启用 Werkzeug `ProxyFix` 解析转发头 |
+| `WS_MAX_CONNECTIONS_PER_USER` | `4` | 每个用户最多同时保持的比赛 WebSocket 数量 |
+| `WS_MAX_CONNECTIONS_TOTAL` | `32` | 进程内最多同时保持的比赛 WebSocket 总数 |
+
+## Docker Compose 配置（项目根目录 `.env`，示例见 [.env.example](./.env.example)）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `FRONTEND_PORT` | `8080` | 浏览器访问端口，映射到前端容器 Nginx 的 80 |
+| `FRONTEND_BIND` | `0.0.0.0` | 宿主机监听地址；仅本机可设为 `127.0.0.1` |
+| `ADMIN_USERNAME` | `admin` | 首次创建管理员时使用的用户名 |
+| `ADMIN_PASSWORD` | 空 | 首次创建管理员时的密码；留空则随机生成并打印到日志（不会覆盖已有管理员） |
+| `SEED_DEMO` | `false` | 首次启动后是否创建内置示例题库 |
+| `SECRET_KEY` | 空 | 留空时自动生成并保存到数据卷；也可显式提供 |
+| `THREADS` | `64` | Gunicorn gthread 线程数（固定 1 个 worker） |
+| `WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL` | `4` / `32` | 每个用户 / 全局 WebSocket 连接上限 |
+| `SESSION_COOKIE_SECURE` | `false` | 外层使用 HTTPS 时设为 `true` |
+| `FRONTEND_ORIGINS` | 空 | 默认同源无需设置；外层终止 HTTPS 时设为 `https://你的域名` |
+
+## CLI 命令（在 `backend/` 下，通过 uv 运行）
+
+| 命令 | 说明 |
+| --- | --- |
+| `FLASK_APP=wsgi uv run flask db upgrade` | 应用数据库迁移 |
+| `FLASK_APP=wsgi uv run flask create-admin --username admin --password '...' [--nickname ...] [--branch ...]` | 创建管理员（密码缺省时交互输入） |
+| `FLASK_APP=wsgi uv run flask seed-demo --admin-password '...' [--admin-username admin] [--questions 10]` | 创建/补全三列示例题库与管理员（幂等） |
+| `FLASK_APP=wsgi uv run flask seed-demo-user` | 创建随机密码的演示普通用户并打印凭据 |
+
+## 测试
+
+```bash
+cd backend
+uv run pytest -q      # 32 passed
+```
+
+测试覆盖认证与限流、密码修改/重置及会话版本吊销、用户名大小写规范化、管理员审计日志与搜索、题库审核与按列练习、历史快照、退出后继续/练习取消/最近记录、任意与超长输入的安全判定、错误提示偏好与比赛覆盖、比赛邀请码/阈值/排行榜、服务端计时、配额与竞态回归、计分纯函数及 CLI 初始化；另覆盖蓝图前缀、无 SPA 托管、CORS 凭证预检、Origin 方案校验、可信代理转发头、WebSocket 连接上限/吊销与真实 WebSocket 推送/鉴权。
+
+## 业务规则摘要
+
+- 题库状态：`draft → pending → approved`；`pending → rejected → pending`；`pending/approved → draft`；仅 `draft`/`rejected` 可编辑。
+- 题目：`columns` 是有序的 `[{key, header}]`，每道题的 `values` 与列位置对齐；字符串严格相等，保留前导零、空格、大小写。
+- 计分：按单元格独立判定，不设整行对错；每个正确单元格逐个字符按输入难度加权求和，错误或未作答单元格得 0 分，`raw_score = Σ earned_points`。字符分值：数字与常见标点 **6** 分，小写字母 **7** 分，大写字母与符号 **9** 分（需 Shift/额外键位），汉字及其他文字 **14** 分（输入法选字开销），其余字符 7 分；空白不计分。例如 `张三` = 28 分，`1250.50` = 42 分，身份证号 `11010119900307651X` = 111 分（17 个数字 × 6 + 大写 X × 9）。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；`accuracy = correct_count / answered_count`（练习与比赛相同，未作答不计入；全未作答为 0）。`total_chars` 为已提交输入的所选列去掉空白后的字符数，但每个单元格最多只计目标非空白字符数的字符；`speed_cpm = round(total_chars × 60000 / duration_ms)`，其中 `duration_ms` 由服务端按 `started_at` 计算。提交内容不限制长度、不做字符过滤；超长或任意错误输入都可提交，但该格严格比较不相等即判错得 0 分。`duration_ms` 客户端字段被忽略。
+- 错误提示偏好：每个用户有 `show_error_hints`（默认开启），控制练习答题过程中是否即时标红错误单元格；比赛另有 `show_error_hints`（`null` 跟随个人、`true`/`false` 强制覆盖个人设置），创建者可在草稿/报名阶段修改，开始后锁定。
+- 比赛：状态 `draft → open → running → finished`；只有创建者能修改设置、发布、开始、结束；发布时创建者自动参赛；每位参赛者仅一次答题机会。`score = 0` 当速度或正确率低于阈值，`raw_score` 保留。详情页通过 `/api/competitions/{uuid}/ws` 接收按当前用户生成的实时快照，不再轮询。
+- 选列：普通练习由练习者开始前选择；比赛由创建者在创建/编辑时统一选择并对全体参赛者生效，开始答题时按所选列生成快照。
+- 安全基线：所有 API 响应附加 CSP / X-Frame-Options / nosniff 等安全头；修改类 `/api` 请求和 WebSocket 握手校验完整 `Origin`（协议+主机+端口，同源或 `FRONTEND_ORIGINS`）；跨源 API 仅对受信前端返回精确的 CORS 来源与 `Access-Control-Allow-Credentials`；Flask 不提供任何 SPA/静态资源路由；邀请码仅创建者/管理员能看到，加入必须提交邀请码；`/api/competitions/<uuid>/join` 已移除；管理员对用户/题库/套题的关键操作写入 `audit_logs`；会话带 `session_version`，改密、重置密码和禁用账号会立即失效旧会话与记住 Cookie，并关闭该用户的比赛 WebSocket；竞赛/题库/练习/管理员等关键写操作在单 worker 内加锁防竞态。
+- 删除题库后历史记录仍保留；删除已结束比赛后练习历史仍保留。

@@ -1,0 +1,98 @@
+"""Shared fixtures and small API helpers."""
+
+from __future__ import annotations
+
+import pytest
+
+from app import create_app
+from app.extensions import db
+from app.models.user import User
+from app.utils import utcnow
+
+
+@pytest.fixture
+def app(tmp_path):
+    app = create_app(
+        {
+            "TESTING": True,
+            "SECRET_KEY": "test-secret",
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'test.db'}",
+        }
+    )
+    with app.app_context():
+        db.create_all()
+    yield app
+    with app.app_context():
+        db.session.remove()
+        db.drop_all()
+
+
+@pytest.fixture
+def make_user(app):
+    def _make(
+        username="alice",
+        password="password123",
+        role="user",
+        nickname=None,
+    ):
+        with app.app_context():
+            user = User(
+                username=username,
+                nickname=nickname or username,
+                branch="测试支行",
+                role=role,
+                is_active=True,
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+            user.set_password(password)
+            db.session.add(user)
+            db.session.commit()
+            return user.uuid
+
+    return _make
+
+
+def login_as(app, username="alice", password="password123"):
+    client = app.test_client()
+    response = client.post(
+        "/api/auth/login", json={"username": username, "password": password}
+    )
+    assert response.status_code == 200, response.get_json()
+    return client
+
+
+def register(client, username="alice", password="password123"):
+    response = client.post(
+        "/api/auth/register",
+        json={
+            "username": username,
+            "password": password,
+            "nickname": username,
+            "branch": "测试支行",
+        },
+    )
+    assert response.status_code == 201, response.get_json()
+    return response.get_json()["user"]
+
+
+def create_bank(
+    client,
+    *,
+    columns,
+    rows,
+    name="测试题库",
+    visibility="public",
+):
+    response = client.post(
+        "/api/banks",
+        json={"name": name, "visibility": visibility, "columns": columns},
+    )
+    assert response.status_code == 201, response.get_json()
+    bank = response.get_json()["bank"]
+    response = client.put(
+        f"/api/banks/{bank['uuid']}/questions",
+        json={"columns": bank["columns"], "questions": [{"values": row} for row in rows]},
+    )
+    assert response.status_code == 200, response.get_json()
+    return response.get_json()["bank"]

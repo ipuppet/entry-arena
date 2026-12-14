@@ -1,0 +1,68 @@
+# 关键实现说明
+
+## 认证与权限
+
+- Flask-Login + 签名 Session Cookie（`HttpOnly`、`SameSite=Lax`，`SESSION_COOKIE_SECURE` 可配置；记住登录 Cookie 跟随 Secure，30 天）；密码使用 Werkzeug 哈希。
+- `SECRET_KEY` 无开发默认值，`create_app` 拒绝缺失/占位/低强度密钥（至少 32 位且字符种类足够），应用加载前读取 `backend/.env`。
+- `user_loader` 校验 Session/remember Cookie 中的 `用户ID:session_version`：禁用账号、版本不匹配或缺少版本段的旧 Cookie 一律返回 `None`。改密/重置密码/禁用账号会递增 `session_version`，立即吊销旧会话、旧记住 Cookie 与该用户的比赛 WebSocket；用户自己改密后用新版本刷新当前登录态。
+- 管理员不能修改自己的角色或禁用自己，系统始终保留至少一名可用管理员；首个管理员由 CLI 创建。
+- 不可见资源统一返回 404；可见但无操作权限返回 403；练习提交仅允许本人。
+- 登录失败、注册、邀请码、修改密码的当前密码校验使用进程内滑动窗口限流（429 + `Retry-After`）；限流器以 `try_reserve` 原子预留、成功后可 `release`，并定期清理过期键防止内存增长；不存在的用户名也执行一次密码哈希，降低时序枚举差异。
+- 用户可凭当前密码修改密码；管理员可重置任意用户密码，均只存哈希。用户名统一按小写保存与查询（不区分大小写）。用户名/密码错误与管理员操作不记录敏感明文。用户可通过 `PATCH /api/auth/preferences` 更新 `show_error_hints`，控制答题过程中是否即时标红错误单元格。
+- 修改类 API 和 WebSocket 握手校验完整 `Origin`（协议+主机+端口；同源或 `FRONTEND_ORIGINS`，`CSRF_TRUSTED_ORIGINS` 为兼容别名），所有 API 响应附加 CSP、`X-Frame-Options`、`nosniff`、`Referrer-Policy`、`Permissions-Policy`；HTTPS 时附加 HSTS。CORS 只对同源/受信前端的 `/api` 响应返回精确来源与 `Access-Control-Allow-Credentials: true`。反代部署可设 `TRUSTED_PROXY_HOPS` 启用 `ProxyFix`，默认不信任转发头。
+- 邀请码仅比赛创建者与管理员可见（`to_dict` 默认隐藏），加入只接受邀请码，不再提供按比赛 uuid 直接加入的接口。
+
+## 数据模型
+
+- `question_banks.columns`：JSON 数组 `[{key, header}]`，顺序即显示与录入顺序。应用层不预置默认列，`columns` 必填；表头 1–20 字、不区分大小写唯一、不能含 Tab/换行；题目 1–12 列。
+- `questions.values`：与 `columns` 按位置对齐的字符串数组。每格 1–120 字、不能含 Tab/换行；严格字符串比较，保留前导零、内部空格、小数末尾零与大小写。
+- `columns[].key`：可由客户端提供（`^[A-Za-z][A-Za-z0-9_-]{0,31}$`），不提供则由服务端生成 `col_<8位hex>`；编辑时前端回传已有 key 以保持稳定。
+- `practice_sessions.columns` 与 `practice_answers.target_values`：开始 session 时快照所选列的 `{key, header}` 和对应题目目标值；`input_values` 为 `NULL` 表示未作答。`practice_answers` 不保存整行对错字段，单元格对错与得分在读取/汇总时按目标值实时计算。题库删除或修改后历史仍可读。
+- `competitions.columns`：创建者选定的列子集，默认全部；开始答题时按这些 key 从当前套题中取列并生成 session 快照。
+- 时间存 naive UTC，接口输出 `...Z` 结尾的 ISO8601。
+- SQLite 每个连接开启 `PRAGMA foreign_keys=ON` 和 WAL。
+- 迁移基线：项目尚未上线，不保留历史增量迁移。`backend/migrations/versions/0001_initial.py` 是唯一迁移（`revision = 0001_initial`、`down_revision = None`），从空库创建全部当前表与列（含 `users.session_version`、动态列题库、审计日志、单元格级 `practice_answers` 及提示偏好），后续结构变化请新增迁移。
+- 题库表不因计分调整而重新设计：`question_banks.columns` 只负责列的分类/表头/顺序，`questions.values` 仍按位置保存字符串；正确判定与分值只依赖每个单元格目标值，无需额外表或列。
+- `audit_logs`：记录 actor（用户删除时 SET NULL）、action、target_type/uuid、detail(JSON)、ip、created_at；管理员修改用户角色/状态、重置密码、题库审核/管理员删除、比赛套题指定会写入。
+
+## 前后端分离与实时比赛
+
+- Flask 只提供 `/api` 与比赛 WebSocket（`static_folder=None`，已移除 SPA 静态托管和 `backend/app/static` 构建产物）；前端独立构建并在静态主机、Nginx 或 CDN 上部署，history 路由回退到 `index.html`。
+- 前端 API 地址由 `VITE_API_BASE_URL` 决定（默认 `/api`）：Axios `baseURL` 与 WebSocket URL 共用 `frontend/src/api/client.js` 的 `apiUrl`/`websocketUrl`；同源反向代理保持相对路径，独立 API 主机使用绝对 HTTP(S) 地址并自动转为 WS(S)。`withCredentials: true` 以携带 Session Cookie。
+- 后端 `FRONTEND_ORIGINS` 同时控制 CORS、CSRF Origin 校验和 WebSocket 握手白名单；跨站独立部署需 HTTPS + `SESSION_COOKIE_SAMESITE=None` + `SESSION_COOKIE_SECURE=true`。
+- 比赛实时更新由 `backend/app/realtime.py` 的进程内 `CompetitionHub` + Flask-Sock 实现。写操作提交后用 uuid 发布轻量通知；WebSocket 线程在独立应用上下文/数据库连接中按当前连接用户重新查询比赛详情（不缓存共享 ORM 对象，不泄露创建者邀请码），发送 `{type:"competition", competition}`；删除/不可见发送 `{type:"competition_removed"}` 并关闭 4404。订阅先于初始快照建立以避免漏通知。`CompetitionHub` 限制每用户最多 4 个、全局最多 32 个连接（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限以 4429 关闭；改密/重置/禁用时按用户 id 触发订阅的 `revoked` 事件，socket 以 4401 关闭，并在每次快照时复核 `session_version`。
+- 前端比赛详情只维持一条 WebSocket；断线采用指数退避（1/2/4/8/10 秒）重连，每次重连前先用 REST 同步详情；离开页面或切换比赛时清理 socket 与定时器。`PracticeView` 的 interval 仅驱动界面计时。
+- Gunicorn 以 1 个 gthread worker + 多线程运行（`scripts/start.sh`，`THREADS` 默认 64），使内存限流、线程锁与同进程 WebSocket 广播一致；每个打开的 WebSocket 占用一个线程。多 worker/多实例部署需改为 Redis 等共享存储、分布式锁与消息总线；当前版本不支持多 worker。
+- Docker Compose 一键部署将前端 Nginx（宿主机默认 8080→容器 80）与后端放在同一网络：Nginx 提供构建后的 SPA 并使用 `try_files` 回退到 `index.html`，同源代理 `/api/` 与 WebSocket（保留原始 Host/端口）；后端 8000 不发布到宿主机。Compose 通过 `TRUSTED_PROXY_HOPS=1` 配合 Nginx 转发的 `X-Forwarded-For/Proto/Host`。SQLite 与自动生成的 `SECRET_KEY` 保存在命名卷 `/data`，入口脚本每次启动执行迁移、在无管理员时初始化管理员（`ADMIN_PASSWORD` 缺省则随机打印），可选创建示例题库。容器内固定单 worker，对外暴露 8080 而不是 80。
+
+## 业务规则
+
+- 题库：`draft → pending → approved`；`pending → rejected → pending`；`pending/approved → draft`。仅 `draft`/`rejected` 可编辑；提交至少 1 道题。管理员可将 `approved + public` 题库指定为比赛套题。
+- `PUT /api/banks/{uuid}/questions` 同时要求 `columns` 与 `questions`，整体替换并事务提交；题目只能是对象数组 `{values: [...]}`。
+- 练习选列：`column_keys` 省略即全选；显式提供必须非空、无重复、属于该题库，服务端按题库列顺序保存。
+- 练习判对：每个单元格独立严格比较，不存在整行 `is_correct`；每格返回 `fields_correct`、`field_points` 与 `earned_points`。
+- 练习生命周期：未完成练习可通过 `POST /api/practice/sessions/{uuid}/cancel` 取消（仅本人、仅普通练习）；服务端删除 session 及其答案，不保留历史、不占统计并释放未完成配额。比赛 session 禁止取消（409 `COMPETITION_SESSION`）。`stats.recent` 先返回至多 `recent` 条 `in_progress` 会话，再用 `finished` 会话按开始时间倒序补满；其余统计仍仅算 `finished`，因此退出后可从首页/历史重新进入。
+- 计分：`cell_points(target) = Σ char_points(字符)`，按字符输入难度加权：数字（Unicode `Nd`）与标点（`P*`）6 分，小写字母（`Ll`）7 分，大写字母（`Lu`）与符号（`S*`）9 分（Shift/额外键位），汉字及其他文字（其余 `L*`，含假名等）14 分（输入法选字开销），其余字符 7 分；空白不计分。分值均为整数，无需舍入；正确单元格得 `earned_points = cell_points(target)`，错误或未作答得 0，`raw_score = Σ earned_points`；前端 `format.js` 的 `cellPoints` 使用同一套分值与 Unicode 分类，界面展示每格分值。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；`accuracy = round(correct_count / answered_count, 4)`（练习与比赛相同，未作答不计入，全未作答为 0）。速度仍按非空白输入字符数计算，但每格封顶：`total_chars = Σ min(count_chars(输入), count_chars(目标))`；`speed_cpm = round(total_chars × 60000 / duration_ms)`，`duration_ms` 由服务端按 `started_at` 计算，忽略客户端时长。
+- 错误提示：user 的 `show_error_hints` 默认开启；competition 的 `show_error_hints` 为三态（`null` 跟随个人、`true`/`false` 强制覆盖）；`PracticeSession.to_dict()` 返回最终生效值，并同时返回嵌套 `competition.show_error_hints` 供前端判断。比赛设置仅在 `draft`/`open` 可改，开始后锁定；普通练习与比赛 session 的 `cancelled` 不适用——普通练习直接删除记录。
+- 比赛：`draft → open → running → finished`；发布自动加入创建者；仅 `open` 可凭邀请码加入；仅创建者可修改、发布、开始、结束；开始后不可改设置；每位参赛者一次答题机会；结束时将未提交者及其进行中 session 置为 `abandoned`，之后不可再提交（409）。创建、修改、删除、加入、发布、开始、结束、开始答题/提交均在同一进程内由可重入锁串行化，并在锁内刷新对象状态（对象已被并发删除时返回 404）；普通练习的创建/完成/取消由练习锁串行化，锁顺序固定为比赛锁→练习锁，题库写操作与管理员用户写操作也有各自串行锁。
+- 比赛阈值：`threshold_met = speed_cpm >= min_speed_cpm && accuracy >= min_accuracy`。未达阈值 `score = 0`，`raw_score` 保留。阈值在开始 session 时快照。
+- 排行榜：仅 `finished` 有 `rank`，依次按 `score` 降序、`speed_cpm` 降序、`accuracy` 降序、`duration_ms` 升序；未完成者排后。
+- 删除题库时解除练习/比赛引用但保留快照；但正被 `open`/`running` 比赛使用的题库不能被删除、撤回或取消套题资格（409 `BANK_IN_USE`）。删除已结束比赛时解除 session 引用，练习历史仍保留。
+- 配额：每用户最多 20 个题库、100 场比赛、10 个未完成练习、5000 条练习记录；超过 24 小时未完成的普通练习自动 `abandoned` 释放额度（比赛 session 由比赛结束统一处理）。配额检查与创建在同一把进程锁内完成，最后一名管理员校验也在管理员用户锁内完成；配置集中在 `backend/app/config.py`。
+- 任意输入（含超长文本）都可提交并按严格相等判分：错误或超长格得 0 分，速度计入字符按每格目标非空白字符数封顶，既保留可提交性也防止用长垃圾文本刷分/刷速度。所有输入通过 SQLAlchemy 参数绑定存取，不拼接 SQL；非法 `NaN/Infinity` 在解析 JSON 时拒绝，分页 page 上限 100000。
+
+## 前端
+
+- 状态：`authStore` 管理登录态，`practiceStore` 管理当前练习的列、题目、输入、结果与计时；其余页面用局部状态。
+- 题库编辑：`BankEditView` 以动态表头输入和 TSV 文本录入题目，校验列数、表头与单元格长度；新增时先创建题库再提交列与题目。
+- 选列：`ColumnPicker.vue` 接收列定义和已选 key，提供全选/清空和已选计数；父组件校验至少 1 列。
+- 练习：动态渲染目标列与输入列，按列顺序 Enter 提交整行；输入缓存于 `localStorage`（按 session），刷新或退出后从服务端快照与本地缓存恢复。答题页提供「退出」（保留进度，可从首页进行中记录继续）与「取消练习」（确认后删除未完成记录）；输入框不再限制 `maxlength`，超长值仍可提交并由服务端判 0 分。错误单元格标红/标绿仅在生效的 `showErrorHints` 开启时显示，关闭后完成行保持中性色，结果页仍可查看明细。
+- 比赛：列表/创建/编辑/详情页；创建者选择套题、列、阈值与错误单元格提示策略（跟随个人/强制开启/强制关闭）；详情页显示策略并在开始答题确认提示中说明，创建者可在 `draft`/`open` 阶段修改；详情页通过 `/api/competitions/{uuid}/ws` 实时刷新（替代旧的 3 秒轮询），连接状态在标题下显示「实时更新已连接 / 实时连接中… / 实时连接重连中…」；非参赛者无法直接加入，需到比赛列表输入邀请码；非创建者/管理员不显示邀请码。
+- 账号：右上角「偏好设置」弹窗可开关错误单元格提示；「修改密码」弹窗；管理员用户页可重置用户密码；管理导航新增「日志」页（筛选操作类型/对象、分页查看管理日志）。
+- Axios 拦截器统一处理 401 与错误提示；路由守卫区分登录态与管理员页面。
+
+## 验证
+
+- 后端测试：`cd backend && uv run pytest -q` → **32 passed**。覆盖认证/限流/改密、管理员重置密码/搜索转义/审计日志、题库审核与严格载荷、按列练习与历史快照、退出后继续/取消练习/最近记录、任意与超长输入的 0 分判定及注入安全、错误提示偏好/比赛覆盖、比赛邀请码隐私与规则、服务端计时、配额/过期清理/竞态回归、计分纯函数及 CLI 初始化；新增覆盖 `/api/competitions` 蓝图前缀与无 SPA 托管、CORS 凭证预检/Origin 校验，以及真实 WebSocket 握手鉴权、个人化消息、比赛全过程广播和删除通知；计分用例覆盖按输入难度加权的单元格分值与练习/比赛共享规则；新增覆盖会话版本/记住 Cookie 吊销、旧格式 Cookie 拒绝、禁用后重新启用不会复活旧会话、用户名大小写、可信代理转发头、Origin 协议校验、限流预留/释放/清理、preview 严格布尔校验和 WebSocket 连接上限/按用户吊销。
+- Python 依赖统一由 uv 管理：`backend/pyproject.toml` 声明运行时依赖（`[project].dependencies`）与测试依赖（`[dependency-groups].dev`），`backend/uv.lock` 锁定完整解析结果；应用本体不打包安装（`[tool.uv] package = false`）。脚本用 `uv sync --locked`（生产加 `--no-dev`）并 `uv run` 执行 Flask/Gunicorn/pytest，Docker 构建阶段复制 `pyproject.toml` 与 `uv.lock` 后用官方 uv 镜像的 `uv sync --frozen --no-dev` 安装运行时依赖，不再使用 `requirements.txt`。
+- 独立部署烟雾测试：前端静态站点（4173）与 Gunicorn API（8001，`FRONTEND_ORIGINS=http://127.0.0.1:4173`）不同源运行；浏览器登录、创建并发布比赛、页面显示 WebSocket 已连接，另一来源的参赛者通过 API 加入后，未刷新页面即自动显示新参赛者与 2 人排行榜，无控制台错误。

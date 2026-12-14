@@ -1,0 +1,661 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import api, { websocketUrl } from '../api/client'
+import { notify } from '../notify'
+import { useAuthStore } from '../stores/auth'
+import {
+  columnsText,
+  competitionStatusLabel,
+  formatAccuracy,
+  formatDateTime,
+  formatDuration,
+  participantStatusLabel,
+} from '../utils/format'
+
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+
+const comp = ref(null)
+const loading = ref(true)
+const busy = ref('')
+const realtimeState = ref('connecting')
+let socket = null
+let reconnectTimer = null
+let realtimeStopped = true
+let reconnectAttempts = 0
+
+const uuid = computed(() => route.params.uuid)
+const my = computed(() => comp.value?.my_participant || null)
+const isCreator = computed(() => !!comp.value?.is_creator)
+const canDelete = computed(
+  () => !!comp.value && (comp.value.is_creator || auth.isAdmin) && comp.value.status !== 'running'
+)
+const canEdit = computed(
+  () => isCreator.value && (comp.value.status === 'draft' || comp.value.status === 'open')
+)
+const realtimeLabel = computed(
+  () =>
+    ({
+      live: '实时更新已连接',
+      connecting: '实时连接中…',
+      reconnecting: '实时连接重连中…',
+    })[realtimeState.value] || ''
+)
+
+const lifecycle = computed(() => {
+  if (!comp.value) return []
+  const actions = []
+  if (isCreator.value) {
+    if (comp.value.status === 'draft') actions.push({ type: 'publish', label: '发布比赛', cls: 'btn-primary' })
+    if (comp.value.status === 'open') actions.push({ type: 'start', label: '开始比赛', cls: 'btn-primary' })
+    if (comp.value.status === 'running') actions.push({ type: 'finish', label: '结束比赛', cls: 'btn-danger' })
+  }
+  return actions
+})
+
+const canAttempt = computed(
+  () => !!comp.value && comp.value.status === 'running' && !!my.value && !my.value.session_uuid
+)
+const hasActiveAttempt = computed(
+  () =>
+    !!comp.value &&
+    comp.value.status === 'running' &&
+    !!my.value &&
+    my.value.status === 'in_progress' &&
+    !!my.value.session_uuid
+)
+const hasFinishedAttempt = computed(
+  () => !!my.value && my.value.status === 'finished' && !!my.value.session_uuid
+)
+const errorHintLabel = computed(() => {
+  const value = comp.value?.show_error_hints
+  if (value === null || value === undefined) return '跟随个人偏好'
+  return value ? '提示错误单元格' : '不提示错误单元格'
+})
+
+function canViewSession(p) {
+  if (!p.session_uuid) return false
+  return p.user?.uuid === auth.user?.uuid || auth.isAdmin
+}
+
+async function load(showSpinner = true) {
+  if (showSpinner) loading.value = true
+  try {
+    const { data } = await api.get(`/competitions/${uuid.value}`, { silent: !showSpinner })
+    comp.value = data.competition
+  } catch (error) {
+    // A deleted competition is no longer readable; surface the empty state.
+    if (error.response?.status === 404) comp.value = null
+  } finally {
+    loading.value = false
+  }
+}
+
+function stopRealtime() {
+  realtimeStopped = true
+  if (reconnectTimer) {
+    window.clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  if (socket) {
+    const oldSocket = socket
+    socket = null
+    oldSocket.onopen = null
+    oldSocket.onmessage = null
+    oldSocket.onerror = null
+    oldSocket.onclose = null
+    oldSocket.close()
+  }
+}
+
+function scheduleReconnect() {
+  if (realtimeStopped || reconnectTimer) return
+  const delay = Math.min(10000, 1000 * 2 ** Math.min(reconnectAttempts, 3))
+  reconnectAttempts += 1
+  realtimeState.value = 'reconnecting'
+  reconnectTimer = window.setTimeout(async () => {
+    reconnectTimer = null
+    if (realtimeStopped) return
+    // A REST re-sync catches missed changes, session expiry (the interceptor
+    // redirects to login) and deletion while the socket was down.
+    await load(false)
+    if (realtimeStopped) return
+    if (comp.value) openRealtime()
+    else stopRealtime()
+  }, delay)
+}
+
+function openRealtime() {
+  if (realtimeStopped) return
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    return
+  }
+  realtimeState.value = 'connecting'
+  let ws
+  try {
+    ws = new WebSocket(websocketUrl(`/competitions/${uuid.value}/ws`))
+  } catch {
+    scheduleReconnect()
+    return
+  }
+  socket = ws
+  ws.onopen = () => {
+    if (socket !== ws) return
+    reconnectAttempts = 0
+    realtimeState.value = 'live'
+  }
+  ws.onmessage = (event) => {
+    if (socket !== ws) return
+    let message
+    try {
+      message = JSON.parse(event.data)
+    } catch {
+      return
+    }
+    if (message.type === 'competition' && message.competition) {
+      comp.value = message.competition
+      loading.value = false
+    } else if (message.type === 'competition_removed') {
+      comp.value = null
+      loading.value = false
+      stopRealtime()
+    }
+  }
+  ws.onclose = () => {
+    if (socket !== ws) return
+    socket = null
+    scheduleReconnect()
+  }
+  ws.onerror = () => {
+    // Browsers follow an error with close; reconnect is handled there.
+  }
+}
+
+function startRealtime() {
+  stopRealtime()
+  realtimeStopped = false
+  reconnectAttempts = 0
+  openRealtime()
+}
+
+async function runLifecycle(action) {
+  if (busy.value) return
+  const messages = {
+    publish: {
+      confirm: '发布后比赛对所有人可见，用户可以凭邀请码加入。确定发布吗？',
+      ok: '比赛已发布',
+    },
+    start: {
+      confirm: '开始后参赛者即可答题，比赛设置不能再修改，也不能再加入。确定开始吗？',
+      ok: '比赛已开始',
+    },
+    finish: {
+      confirm: '结束后所有尚未提交的答题将记为未完成。确定结束比赛吗？',
+      ok: '比赛已结束',
+    },
+  }[action]
+  if (messages.confirm && !window.confirm(messages.confirm)) return
+  busy.value = action
+  try {
+    const { data } = await api.post(`/competitions/${uuid.value}/${action}`)
+    comp.value = data.competition
+    notify(messages.ok, 'success')
+  } catch {
+    // toast shown by interceptor; refresh in case state changed elsewhere
+    await load(false)
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function startAttempt() {
+  if (busy.value) return
+  if (
+    !window.confirm(
+      `比赛使用列：${columnsText(comp.value?.columns) || '—'}；错误提示：${errorHintLabel.value}。每位参赛者只能开始一次答题。开始后计时立即生效，答题期间可退出，之后可继续答题但不能重新开始；确定开始答题吗？`
+    )
+  )
+    return
+  busy.value = 'attempt'
+  try {
+    const { data } = await api.post(`/competitions/${uuid.value}/sessions`)
+    router.push({ name: 'practice', params: { sessionUuid: data.session.uuid } })
+  } catch {
+    await load(false)
+  } finally {
+    busy.value = ''
+  }
+}
+
+function continueAttempt() {
+  if (my.value?.session_uuid) {
+    router.push({ name: 'practice', params: { sessionUuid: my.value.session_uuid } })
+  }
+}
+
+async function removeCompetition() {
+  if (busy.value) return
+  if (!window.confirm(`确定删除比赛「${comp.value.title}」吗？参赛者的练习历史会保留，但排行榜将不再可见。`)) return
+  busy.value = 'delete'
+  try {
+    await api.delete(`/competitions/${uuid.value}`)
+    notify('比赛已删除', 'success')
+    router.push('/competitions')
+  } catch {
+    // toast shown by interceptor
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function copyJoinCode() {
+  try {
+    await navigator.clipboard.writeText(comp.value.join_code)
+    notify('邀请码已复制', 'success')
+  } catch {
+    notify('复制失败，请手动选中邀请码复制', 'info')
+  }
+}
+
+async function reload() {
+  stopRealtime()
+  comp.value = null
+  loading.value = true
+  await load()
+  if (comp.value) startRealtime()
+}
+
+onMounted(async () => {
+  await load()
+  if (comp.value) startRealtime()
+})
+
+watch(
+  () => route.params.uuid,
+  (next, prev) => {
+    if (next && next !== prev) reload()
+  }
+)
+
+onBeforeUnmount(stopRealtime)
+</script>
+
+<template>
+  <div>
+    <div v-if="loading && !comp" class="card loading-block"><span class="spinner"></span>加载比赛…</div>
+
+    <div v-else-if="!comp" class="card">
+      <h2>比赛不存在</h2>
+      <p class="muted">该比赛可能已被删除，或你没有权限查看。</p>
+      <RouterLink class="btn btn-primary" to="/competitions">返回比赛列表</RouterLink>
+    </div>
+
+    <template v-else>
+      <div class="page-header">
+        <div>
+          <h1>{{ comp.title }}</h1>
+          <p>
+            <span class="tag" :class="`tag-${comp.status === 'running' ? 'running' : comp.status}`">
+              {{ competitionStatusLabel(comp.status) }}
+            </span>
+            · 创建者 {{ comp.creator?.nickname || '—' }}
+            · 套题「{{ comp.bank_name }}」
+            · <span class="live-state" :class="`live-${realtimeState}`" role="status">{{ realtimeLabel }}</span>
+          </p>
+        </div>
+        <div class="actions">
+          <RouterLink class="btn" to="/competitions">返回列表</RouterLink>
+          <RouterLink v-if="canEdit" class="btn" :to="{ name: 'competition-edit', params: { uuid: comp.uuid } }">
+            编辑比赛
+          </RouterLink>
+          <button
+            v-for="a in lifecycle"
+            :key="a.type"
+            class="btn"
+            :class="a.cls"
+            type="button"
+            :disabled="!!busy"
+            @click="runLifecycle(a.type)"
+          >
+            <span v-if="busy === a.type" class="spinner"></span>{{ a.label }}
+          </button>
+          <button
+            v-if="canDelete"
+            class="btn btn-ghost danger-text"
+            type="button"
+            :disabled="!!busy"
+            @click="removeCompetition"
+          >
+            删除比赛
+          </button>
+        </div>
+      </div>
+
+      <div v-if="comp.description" class="card description-card">{{ comp.description }}</div>
+
+      <div class="card status-card">
+        <div class="status-main">
+          <template v-if="comp.status === 'draft'">
+            <strong>草稿仅创建者可见。</strong>
+            发布后比赛对所有人可见，用户可通过邀请码加入。
+          </template>
+          <template v-else-if="comp.status === 'open'">
+            <strong>报名中。</strong>
+            把邀请码分享给参赛者；人齐后由创建者点击「开始比赛」。开始后不能再加入或修改设置。
+          </template>
+          <template v-else-if="comp.status === 'running'">
+            <strong>比赛进行中。</strong>
+            每位参赛者只能开始一次答题；创建者结束后，尚未提交的答题将记为未完成。
+          </template>
+          <template v-else>
+            <strong>比赛已结束。</strong>
+            排行榜仅统计已完成并提交的参赛者；低于阈值的成绩为 0 分。
+          </template>
+        </div>
+
+        <div class="status-actions">
+          <div v-if="isCreator || auth.isAdmin" class="join-code">
+            <span class="muted small">邀请码</span>
+            <strong class="mono code-text">{{ comp.join_code }}</strong>
+            <button class="btn btn-sm" type="button" @click="copyJoinCode">复制</button>
+          </div>
+
+          <template v-if="comp.status === 'open' && !my">
+            <RouterLink class="btn btn-primary" :to="{ name: 'competitions' }">
+              使用邀请码加入
+            </RouterLink>
+          </template>
+
+          <template v-if="comp.status === 'running' && my">
+            <span v-if="my.status === 'joined' || my.status === 'abandoned'" class="muted small">
+              {{ my.status === 'joined' ? '已加入，等待开始' : '本次答题已放弃' }}
+            </span>
+          </template>
+
+          <button
+            v-if="canAttempt"
+            class="btn btn-primary btn-lg"
+            type="button"
+            :disabled="!!busy"
+            @click="startAttempt"
+          >
+            <span v-if="busy === 'attempt'" class="spinner"></span>开始答题
+          </button>
+          <button
+            v-if="hasActiveAttempt"
+            class="btn btn-primary btn-lg"
+            type="button"
+            @click="continueAttempt"
+          >
+            继续答题
+          </button>
+          <RouterLink
+            v-if="comp.status !== 'running' && hasFinishedAttempt"
+            class="btn btn-primary btn-lg"
+            :to="{ name: 'practice', params: { sessionUuid: my.session_uuid } }"
+          >
+            查看我的答题
+          </RouterLink>
+        </div>
+      </div>
+
+      <div class="info-grid">
+        <div class="card info-card">
+          <div class="info-label">最低录入速度</div>
+          <div class="info-value">{{ comp.min_speed_cpm }} <small>字符/分钟</small></div>
+        </div>
+        <div class="card info-card">
+          <div class="info-label">最低正确率</div>
+          <div class="info-value">{{ formatAccuracy(comp.min_accuracy) }}</div>
+        </div>
+        <div class="card info-card">
+          <div class="info-label">套题</div>
+          <div class="info-value small-value">{{ comp.bank_name }}</div>
+          <div v-if="comp.bank" class="muted small">共 {{ comp.bank.question_count }} 题</div>
+        </div>
+        <div class="card info-card">
+          <div class="info-label">比赛使用列</div>
+          <div class="info-value small-value">{{ columnsText(comp.columns) }}</div>
+          <div class="muted small">共 {{ comp.columns?.length || 0 }} 列</div>
+        </div>
+        <div class="card info-card">
+          <div class="info-label">错误单元格提示</div>
+          <div class="info-value small-value">{{ errorHintLabel }}</div>
+          <div class="muted small">
+            {{ comp.show_error_hints == null ? '未覆盖，按个人偏好' : '创建者已设置，覆盖个人偏好' }}
+          </div>
+        </div>
+        <div class="card info-card">
+          <div class="info-label">参赛人数</div>
+          <div class="info-value">{{ comp.participant_count }}</div>
+        </div>
+      </div>
+
+      <div class="threshold-note">
+        低于任一阈值，本次比赛得分记为 <strong>0 分</strong>（原始得分仍会保留供查看）。
+        正确率与练习算法一致：按<strong>已作答单元格</strong>计算，未作答不计入；每个正确单元格按字符难度加权计分
+        <strong>数字/标点 6 分，小写字母 7 分，大写字母/符号 9 分，汉字等其他文字 14 分，其余字符 7 分</strong>
+        （空白不计分），错误单元格 0 分。
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>时间线</span>
+        </div>
+        <div class="timeline">
+          <span>创建：{{ formatDateTime(comp.created_at) }}</span>
+          <span>开始：{{ formatDateTime(comp.started_at) }}</span>
+          <span>结束：{{ formatDateTime(comp.finished_at) }}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>排行榜</span>
+          <span class="muted small">{{ comp.participant_count }} 名参赛者</span>
+        </div>
+        <div v-if="comp.leaderboard.length === 0" class="empty">还没有参赛者。</div>
+        <div v-else class="table-wrap">
+          <table class="table leaderboard">
+            <thead>
+              <tr>
+                <th>排名</th>
+                <th>用户</th>
+                <th>状态</th>
+                <th class="text-right">得分</th>
+                <th class="text-right">原始分</th>
+                <th class="text-right">录入速度（字符/分）</th>
+                <th class="text-right">正确率</th>
+                <th class="text-right">正确 / 已答 / 总单元格</th>
+                <th class="text-right">用时</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(p, index) in comp.leaderboard"
+                :key="p.user?.uuid || index"
+                :class="{ 'row-me': p.user?.uuid === auth.user?.uuid }"
+              >
+                <td class="num rank-cell">{{ p.rank ?? '—' }}</td>
+                <td>
+                  <strong>{{ p.user?.nickname || '—' }}</strong>
+                  <span v-if="p.user?.uuid === auth.user?.uuid" class="tag tag-joined me-tag">我</span>
+                  <div class="muted small">{{ p.user?.username }} · {{ p.user?.branch }}</div>
+                </td>
+                <td>
+                  <span class="tag" :class="`tag-${p.status}`">{{ participantStatusLabel(p.status) }}</span>
+                </td>
+                <template v-if="p.status === 'finished'">
+                  <td class="num text-right score-cell">
+                    {{ p.score }}
+                    <div v-if="p.score === 0 && p.raw_score > 0" class="muted small">未达阈值</div>
+                  </td>
+                  <td class="num text-right">{{ p.raw_score }}</td>
+                  <td class="num text-right">{{ p.speed_cpm }}</td>
+                  <td class="num text-right">{{ formatAccuracy(p.accuracy) }}</td>
+                  <td class="num text-right">{{ p.correct_count }} / {{ p.answered_count }} / {{ p.total_count }}</td>
+                  <td class="num text-right">{{ formatDuration(p.duration_ms) }}</td>
+                </template>
+                <template v-else>
+                  <td class="text-right muted">—</td>
+                  <td class="text-right muted">—</td>
+                  <td class="text-right muted">—</td>
+                  <td class="text-right muted">—</td>
+                  <td class="text-right muted">—</td>
+                  <td class="text-right muted">—</td>
+                </template>
+                <td class="text-right">
+                  <RouterLink
+                    v-if="p.status === 'finished' && canViewSession(p)"
+                    class="btn btn-sm"
+                    :to="{ name: 'practice', params: { sessionUuid: p.session_uuid } }"
+                  >
+                    查看答题
+                  </RouterLink>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.description-card {
+  white-space: pre-wrap;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.status-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.status-main {
+  flex: 1 1 380px;
+  line-height: 1.7;
+  font-size: 0.92rem;
+}
+
+.status-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.join-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-2);
+  border-radius: 9px;
+  padding: 6px 10px;
+}
+
+.code-text {
+  font-size: 1.05rem;
+  letter-spacing: 0.12em;
+}
+
+.danger-text {
+  color: var(--danger);
+}
+
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.info-card {
+  padding: 14px 18px;
+}
+
+.info-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.info-value {
+  font-family: var(--mono);
+  font-size: 1.4rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.info-value small {
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.small-value {
+  font-size: 1rem;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.threshold-note {
+  background: #fff8ec;
+  border: 1px solid #f3d7a8;
+  border-radius: 10px;
+  padding: 9px 14px;
+  font-size: 0.86rem;
+  margin-bottom: 14px;
+}
+
+.timeline {
+  display: flex;
+  gap: 26px;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.leaderboard {
+  font-size: 0.86rem;
+}
+
+.rank-cell {
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+.score-cell {
+  font-weight: 700;
+}
+
+.row-me {
+  background: #f7f9ff;
+}
+
+.me-tag {
+  margin-left: 6px;
+}
+
+.live-state {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.live-live {
+  color: var(--success);
+}
+
+.live-reconnecting {
+  color: #b7791f;
+}
+</style>

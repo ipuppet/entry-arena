@@ -1,0 +1,434 @@
+# API 文档（`/api`）
+
+所有接口返回 JSON（`Content-Type: application/json; charset=utf-8`），认证通过 **HttpOnly Session Cookie** 完成（默认 `SameSite=Lax`，可用 `SESSION_COOKIE_SAMESITE` 配置；跨站部署需 HTTPS 并设置 `SameSite=None` + `Secure`）。开发期由 Vite 将 `/api` 与 WebSocket 代理到 Flask；生产环境前端独立构建（`VITE_API_BASE_URL`），Flask 只提供 `/api` 与比赛 WebSocket，不托管前端静态文件。跨源部署时，后端通过 `FRONTEND_ORIGINS`（兼容别名 `CSRF_TRUSTED_ORIGINS`）配置受信前端来源；只有同源或受信来源会收到精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`。
+
+所有响应附带安全头：`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`；HTTPS 部署时附带 HSTS。修改类 `/api` 请求（POST/PUT/PATCH/DELETE）若带有 `Origin` 头，必须与请求 Host 或 `FRONTEND_ORIGINS` 匹配，否则 `403 CSRF_ORIGIN`；`Origin: null` 一律拒绝。WebSocket 握手必须携带允许的 `Origin`，且已登录。限流返回 `429 RATE_LIMITED` 并带 `Retry-After` 秒数。
+
+## 约定
+
+- 成功：HTTP 2xx，响应体为业务对象。
+- 失败：HTTP 4xx/5xx，统一结构：
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "第 1 题第 2 列不能为空"
+  }
+}
+```
+
+- 分页参数：`page`（默认 1）、`page_size`（默认 20，最大 100）。分页响应结构：
+
+```json
+{
+  "items": [],
+  "pagination": { "page": 1, "page_size": 20, "total": 0, "pages": 0 }
+}
+```
+
+- 时间均为 UTC ISO8601（形如 `2026-12-14T10:00:00Z`），前端按本地时区展示。
+- 题目是**自定义列**的字符串数组：`columns` 定义表头顺序，题目的 `values` 与列按位置对应，所有值以字符串传递并保留前导零、空格与末尾零（`"000123"` ≠ `"123"`，`"1250.50"` ≠ `"1250.5"`）。新建题库**不预置默认列**，`columns` 必须由创建者提供（至少 1 列）。
+- 返回的用户对象**不包含** `password_hash`。
+- 常见错误码：`VALIDATION_ERROR`(400)、`INVALID_JSON`(400，包括 NaN/Infinity)、`UNAUTHORIZED`(401)、`INVALID_CREDENTIALS`(401)、`FORBIDDEN`(403)、`ACCOUNT_DISABLED`(403)、`CSRF_ORIGIN`(403)、`NOT_FOUND` / `BANK_NOT_FOUND` / `SESSION_NOT_FOUND` / `COMPETITION_NOT_FOUND`(404)、`USERNAME_TAKEN`(409)、`BANK_LOCKED`(409)、`BANK_IN_USE`(409)、`INVALID_STATUS`(409)、`BANK_NOT_APPROVED`(409)、`BANK_NOT_AVAILABLE`(409)、`EMPTY_BANK`(409)、`SESSION_FINISHED`(409)、`SESSION_NOT_ACTIVE`(409)、`COMPETITION_FINISHED`(409)、`SELF_MODIFICATION`(409)、`COMPETITION_LOCKED`(409)、`COMPETITION_NOT_OPEN`(409)、`COMPETITION_NOT_RUNNING`(409)、`NOT_PARTICIPANT`(403)、`ALREADY_PARTICIPATED`(409)、`NO_PARTICIPANTS`(409)、`REASON_REQUIRED`(400)、`RATE_LIMITED`(429)、`QUOTA_EXCEEDED`(429)。分页 `page` 超过 100000 返回 400。
+
+---
+
+## 1. 认证
+
+### POST `/api/auth/register`
+
+公开。请求：
+
+```json
+{ "username": "alice", "password": "password123", "nickname": "爱丽丝", "branch": "城东支行" }
+```
+
+规则：`username` 3–32 位 `[A-Za-z0-9_.-]` 且唯一，服务端按小写保存/比较（不区分大小写）；密码 8–128 位；`nickname` 1–32；`branch` 1–64。注册即登录，默认 `role=user`。响应 `201 { "user": {...} }`。同一 IP 每 1 小时窗口最多 5 次注册请求（`REGISTER_LIMIT` / `REGISTER_WINDOW_SECONDS` 可配置，默认 5 / 3600），超出 `429 RATE_LIMITED`。
+
+### POST `/api/auth/login`
+
+公开。请求 `{ "username": "alice", "password": "password123", "remember": false }`；用户名不区分大小写；成功返回 `{ "user": ... }` 并写入 Session Cookie（`remember` 为 30 天、带 HttpOnly/SameSite/Secure 跟随配置）；密码错误 `401 INVALID_CREDENTIALS`；账号被禁用 `403 ACCOUNT_DISABLED`。登录失败按「IP + 用户名」和「IP」两个窗口各自原子限流（默认 10 次/15 分钟），成功后清除该用户名维度的失败记录；被限流时即使密码正确也返回 `429 RATE_LIMITED`。不存在的用户与密码错误走相同的哈希校验耗时。
+
+### POST `/api/auth/logout`
+
+需登录。返回 `{ "ok": true }`。
+
+### GET `/api/auth/me`
+
+需登录。返回 `{ "user": { "uuid", "username", "nickname", "branch", "role", "is_active", "show_error_hints", "created_at" } }`；未登录返回 `401 UNAUTHORIZED`。`show_error_hints` 是用户的错误单元格提示偏好，默认 `true`。
+
+### PATCH `/api/auth/preferences`
+
+需登录。请求 `{ "show_error_hints": false }`（字段必填且必须是布尔值，否则 `400 VALIDATION_ERROR`）。更新当前用户偏好并返回 `200 { "user": {...} }`。该偏好用于普通练习，以及未设置比赛级提示策略的比赛中。
+
+### POST `/api/auth/change-password`
+
+需登录。请求 `{ "current_password": "旧密码", "new_password": "至少8位的新密码" }`。当前密码错误 `400 INVALID_CURRENT_PASSWORD`（按用户限流，默认 10 次/15 分钟失败后 `429 RATE_LIMITED`）；新密码不符合 8–128 位、与当前密码相同均 `400 VALIDATION_ERROR`。成功 `200 { "ok": true }`：`session_version` 递增，当前请求的登录态刷新为新版本，其他会话、旧 remember Cookie 和该用户的其他比赛 WebSocket 立即失效；之后只能用新密码登录。
+
+---
+
+## 2. 题库（自定义列题目）
+
+题库对象字段：
+
+```json
+{
+  "uuid": "…32位hex…",
+  "name": "柜面业务录入",
+  "description": "",
+  "status": "draft | pending | approved | rejected",
+  "visibility": "public | private",
+  "columns": [
+    { "key": "col_9f2a1b3c", "header": "身份证号" },
+    { "key": "col_1a2b3c4d", "header": "账号" },
+    { "key": "col_5e6f7a8b", "header": "金额" }
+  ],
+  "is_competition_set": false,
+  "question_count": 3,
+  "reject_reason": null,
+  "created_at": "…",
+  "updated_at": "…",
+  "owner": { "uuid": "…", "nickname": "…", "username": "…", "branch": "…" },
+  "reviewed_at": null,
+  "reviewer": null,
+  "questions": [
+    { "id": 1, "seq": 1, "values": ["11010119900307651X", "000123", "1250.50"], "created_at": "…" }
+  ]
+}
+```
+
+`columns` 每项是 `{key, header}`：`key` 是稳定列标识（创建时可由客户端提供 `^[A-Za-z][A-Za-z0-9_-]{0,31}$`，不提供则服务端生成 `col_<8位hex>`；更新时保留旧 key 以维持历史关联），`header` 是展示表头。`questions[].values` 按 `columns` 的位置对齐。`owner` 出现在创建/详情/审核列表；`questions` / `reviewer` 出现在详情类接口。`is_competition_set` 表示题库已被管理员指定为比赛套题（只有 `approved + public` 才能被指定）。
+
+### GET `/api/banks?scope=available|mine&page=&page_size=`
+
+需登录。`available`：所有 `approved + public` 题库；`mine`：当前用户拥有的任意状态题库。
+
+### POST `/api/banks`
+
+需登录，任何用户均可创建（每位用户最多 20 个题库，`MAX_BANKS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：`{ "name": "柜面业务录入", "description": "", "visibility": "public", "columns": [{ "header": "姓名" }, { "header": "证件号码" }, { "header": "账号" }, { "header": "金额" }] }`。`columns` **必填**且为 1–12 个 `{key?, header}` 对象（省略、空数组或字符串数组返回 `400 VALIDATION_ERROR`）。响应 `201 { "bank": {...} }`，初始 `draft`、题数 0，列 key 由服务端生成。`visibility=private` 表示仅自己保存、自己练习的自有题库。
+
+### GET `/api/banks/{uuid}`
+
+需登录。可见性：创建者 / 管理员可见全部；其他人仅可见 `approved + public`；否则 `404 BANK_NOT_FOUND`。
+
+### PUT `/api/banks/{uuid}`
+
+仅创建者，且状态为 `draft` 或 `rejected`（否则 `403` / `409 BANK_LOCKED`）。可改 `name`、`description`、`visibility`；列定义与题目内容必须通过 `PUT /api/banks/{uuid}/questions` 一并替换（见下）。
+
+### DELETE `/api/banks/{uuid}`
+
+创建者或管理员。已有练习记录保留（`bank_id` 置空，`bank_name`、所选列表头与逐题目标快照保留）。如果该题库正被 `open` 或 `running` 的比赛使用，返回 `409 BANK_IN_USE`，需先取消/结束相关比赛。管理员删除他人题库会记入管理日志。响应 `{ "ok": true }`。
+
+### PUT `/api/banks/{uuid}/questions`
+
+仅创建者，且状态为 `draft` / `rejected`。整体替换列定义与题目，事务内完成。请求：
+
+```json
+{
+  "columns": [
+    { "key": "col_9f2a1b3c", "header": "姓名" },
+    { "key": "col_1a2b3c4d", "header": "证件号码" },
+    { "key": "col_5e6f7a8b", "header": "账号" },
+    { "key": "col_7c8d9e0f", "header": "金额" }
+  ],
+  "questions": [
+    { "values": ["张三", "11010119900307651X", "000123", "1250.50"] },
+    { "values": ["李四", "001234567890123456", "62220001", "0.99"] }
+  ]
+}
+```
+
+规则：1–1000 道，允许重复，`seq` 按数组顺序从 1 重排。
+
+- `columns` 必填，必须为 1–12 个 `{key?, header}` 对象；表头去首尾空白后 1–20 字、不能含 Tab/换行、不区分大小写不可重复；已有列 key 原样回传以保持稳定，缺省/新列由服务端生成，给出的 key 必须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,31}$` 且唯一。
+- 每行 `values` 必须是长度等于列数的字符串数组，按位置对应列；每格去首尾空白后 1–120 字，不能含 Tab/换行，其它内容（数字、字母、中文、内部空格、前导零、标点）原样保留，不再限定身份证/账号/金额格式。
+- `questions` 的每项必须是包含 `values` 数组的对象，不能直接传数组。
+- 响应 `{ "bank": { ..., "columns": [...], "questions": [{seq, values, ...}] } }`。
+
+### POST `/api/banks/{uuid}/submit`
+
+仅创建者。`draft` / `rejected` → `pending`，清空 `reject_reason`；至少 1 道题（否则 `409 EMPTY_BANK`）。
+
+### POST `/api/banks/{uuid}/withdraw`
+
+仅创建者。`pending` → `draft`；`approved` → `draft`（下架，立即对其他用户不可用）。若题库正被进行中或报名中的比赛使用，返回 `409 BANK_IN_USE`。
+
+状态机：
+
+```text
+draft --submit--> pending --approve--> approved --withdraw--> draft
+                     |--reject--> rejected --submit--> pending
+```
+
+---
+
+## 3. 练习
+
+### 题目对象（练习/预览返回）
+
+```json
+{ "seq": 1, "values": ["张三", "11010119900307651X", "1250.50"] }
+```
+
+`values` 只包含本次 `columns` 选中列的值，顺序与 `columns` 一致。
+
+### POST `/api/practice/sessions`
+
+需登录。请求：`{ "bank_uuid": "…", "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"] }`。`column_keys` 可选，**省略即全选**题库的所有列；显式提供时必须是非空、无重复且都属于该题库的 key 数组（否则 `400 VALIDATION_ERROR`）。服务端按题库列顺序保存/返回所选子集。
+
+- 只有 `approved` 的题库可以开始计分练习（私有题库仅创建者可练）；否则 `409 BANK_NOT_APPROVED`；无权限/不可见 `404`。
+- 服务端在创建时把所选列的 `{key, header}` 快照到 `practice_sessions.columns`，并把每道题对应列的目标值快照到 `practice_answers.target_values`，之后题库被修改/删除不影响本次判定。
+- 响应 `201`：
+
+```json
+{
+  "session": {
+    "uuid": "…", "bank_uuid": "…", "bank_name": "柜面业务录入",
+    "columns": [ { "key": "col_9f2a1b3c", "header": "姓名" }, { "key": "col_7c8d9e0f", "header": "金额" } ],
+    "total_count": 6, "answered_count": 0, "correct_count": 0, "wrong_count": 0,
+    "score": 0, "raw_score": 0, "accuracy": 0.0, "speed_cpm": 0, "total_chars": 0,
+    "threshold_met": true, "min_speed_cpm": null, "min_accuracy": null,
+    "duration_ms": 0, "status": "in_progress", "competition": null,
+    "started_at": "…", "finished_at": null, "created_at": "…"
+  },
+  "columns": [ { "key": "…", "header": "姓名" }, { "key": "…", "header": "金额" } ],
+  "questions": [ { "seq": 1, "values": ["张三", "1250.50"] } ]
+}
+```
+
+- **预览**：请求 `{ "bank_uuid": "…", "preview": true, "column_keys": [...]? }`。创建者（或管理员）可预览任意状态题库；返回 `{ "preview": true, "bank": {...}, "columns": [...], "questions": [...] }`，**不创建 session、不计分、不入库**。预览同样支持按列筛选、默认全选。
+
+### POST `/api/practice/sessions/{uuid}/finish`
+
+仅本人可提交（管理员也不能代交，`403 FORBIDDEN`）。仅 `in_progress` 可提交一次，重复提交 `409 SESSION_FINISHED`。比赛 session 还要求所属比赛仍为 `running`（否则 `409 COMPETITION_FINISHED`）且对应的参赛记录仍为 `in_progress`（否则 `409 SESSION_NOT_ACTIVE`）；创建者结束比赛时，所有进行中的比赛 session 立即置为 `abandoned`，之后提交被拒绝。
+
+```json
+{
+  "answers": [
+    { "seq": 1, "inputs": ["张三", "1250.50"], "elapsed_ms": 1500 },
+    { "seq": 2, "inputs": ["李四", "0.99"], "elapsed_ms": 900 }
+  ]
+}
+```
+
+- `seq` 不能重复（`400 DUPLICATE_SEQ`）、必须在本次题目中（`400 INVALID_SEQ`）。
+- 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格错误即得 0 分；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记；不存在整行 `is_correct`，正确率、得分与历史统计都只按单元格计算。
+- `elapsed_ms` 可空或 0–24h 整数，仅作展示，超过服务端测得总用时会被截断；请求中的 `duration_ms` 被忽略（旧客户端仍可发送，不参与计分）。
+- 计时：`duration_ms = now - session.started_at`（服务端 UTC 时间），因此客户端无法通过提交较小的时长来放大速度。
+- 计分：`cell_points(target) = Σ char_points(字符)`，按输入难度加权：数字与标点 6 分、小写字母 7 分、大写字母与符号 9 分、汉字等其他文字 14 分、其余字符 7 分（空白不计）。正确单元格得 `field_points` 对应的 `earned_points`，错误或未作答得 0，`raw_score = Σ earned_points`。`total_count`、`answered_count`、`correct_count`、`wrong_count` 均为单元格数；普通练习与比赛统一使用 `accuracy = round(correct_count / answered_count, 4)`，未作答单元格不计入正确率（全未作答为 0）。
+- **速度**：`speed_cpm = round(total_chars × 60000 / duration_ms)`；`total_chars` 是已提交的所选列输入去掉所有空白后的 Unicode 字符数（数字、字母、中文、标点均计入），但每个单元格最多只计其目标值非空白字符数（`min(输入字符数, 目标字符数)`），超长错误输入不能放大速度；`duration_ms<=0` 时速度为 0。
+- **比赛阈值**：仅比赛 session 应用。`speed_cpm >= min_speed_cpm` 且 `accuracy >= min_accuracy` 时 `threshold_met=true`、`score=raw_score`；否则 `threshold_met=false`、`score=0`，`raw_score` 保留。普通练习 `threshold_met` 恒为 `true`、`score=raw_score`。
+- 响应 `200 { "session": { ..., "status": "finished", "finished_at": "…", "answers": [ { "seq", "target_values": [...], "input_values": [...] | null, "fields_correct": [bool...], "field_points": [int...], "earned_points": [int...], "elapsed_ms", "answered" } ] } }`；`session.columns` 同样是本次使用的列快照。未作答的题目 `input_values=null`、`fields_correct=[]`、`earned_points=[]`。
+
+### POST `/api/practice/sessions/{uuid}/cancel`
+
+需登录且仅本人可取消（管理员也不能代取消）。仅未完成的**普通练习**可取消：成功 `200 { "ok": true }`，服务端删除该 session 及其答案，不保留历史记录，并释放未完成练习配额。已完成的练习 `409 SESSION_FINISHED`；比赛答题 `409 COMPETITION_SESSION`（比赛答题应结束提交，不能取消）。
+
+每个 session 对象还返回 `show_error_hints`（最终生效的提示策略）：比赛覆盖值为 `true`/`false` 时直接采用；否则取当前用户的个人偏好。
+
+### GET `/api/practice/sessions?status=&page=&page_size=`
+
+个人历史（只含自己的记录，含进行中、已完成与已放弃的会话；已取消的会话不存在），按开始时间倒序。每项为 session 字段；若属于比赛则 `competition` 为 `{uuid,title,status,show_error_hints}`。
+
+### GET `/api/practice/sessions/{uuid}`
+
+本人或管理员。响应 `{ "session": { ..., "user": {...}, "answers": [...] } }`。不存在或无权查看统一 `404`（管理员可查看任意用户，用于比赛成绩明细）。
+
+### GET `/api/practice/stats/me?recent=5`
+
+个人汇总（仅统计 `finished`）：
+
+```json
+{
+  "session_count": 2, "total_questions": 6, "total_correct": 4,
+  "avg_score": 20.0, "avg_accuracy": 0.75, "best_score": 30,
+  "avg_speed_cpm": 1234.5,
+  "recent": [ { "uuid": "…", "bank_name": "…", "score": 30, "...": "session 字段" } ]
+}
+```
+
+`total_questions` 按题目行数统计，`total_correct` 按正确单元格数统计；`recent` 中每个 session 的计数同样为单元格数。汇总统计仅统计 `finished`；`recent` 会优先放入当前用户的 `in_progress` 会话（最多 `recent` 条），剩余名额再用 `finished` 会话按开始时间倒序补满，确保退出后的练习总能从首页重新进入。
+
+---
+
+## 4. 比赛模式
+
+比赛对象始终包含 `creator`；详情另含 `bank`、`is_creator`、`my_participant`、`leaderboard`：
+
+```json
+{
+  "uuid": "…", "title": "周三擂台赛", "description": "…",
+  "status": "draft | open | running | finished",
+  "join_code": "2GUA2KA7",
+  "min_speed_cpm": 100, "min_accuracy": 0.5,
+  "show_error_hints": null,
+  "columns": [ { "key": "col_9f2a1b3c", "header": "姓名" }, { "key": "col_7c8d9e0f", "header": "金额" } ],
+  "bank_uuid": "…", "bank_name": "柜面业务录入",
+  "participant_count": 2,
+  "creator": { "uuid": "…", "nickname": "…", "username": "…", "branch": "…" },
+  "is_creator": true,
+  "my_participant": null,
+  "started_at": null, "finished_at": null, "created_at": "…", "updated_at": "…"
+}
+```
+
+> 注意：`min_accuracy` 是 0–1 的小数（`0.5` 表示 50%），前端以百分比输入后转换为小数提交。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`，加入比赛必须提交邀请码。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置。
+
+`my_participant`（未加入为 `null`）：
+
+```json
+{
+  "status": "joined | in_progress | finished | abandoned",
+  "session_uuid": null,
+  "score": null, "raw_score": null, "speed_cpm": null, "accuracy": null,
+  "duration_ms": null, "answered_count": null, "correct_count": null, "total_count": null,
+  "joined_at": "…", "finished_at": null
+}
+```
+
+### GET `/api/competitions/sets`
+
+需登录。返回 `{ "items": [ {题库字段 + owner} ] }`：已通过审核、`public` 且被管理员指定为比赛套题的题库。
+
+### POST `/api/competitions`
+
+需登录，任何用户都可以创建（每位用户最多 100 场，`MAX_COMPETITIONS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：
+
+```json
+{ "title": "周三擂台赛", "description": "可选", "bank_uuid": "…", "min_speed_cpm": 100, "min_accuracy": 0.5, "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"], "show_error_hints": null }
+```
+
+- `title` 1–80 字；`description` ≤500；必须选择一个可用的比赛套题（否则 `409 BANK_NOT_AVAILABLE`）。
+- `min_speed_cpm` 整数 0–30000（字符/分钟），缺省 0；`min_accuracy` 0–1 小数（`0.5` = 50%），缺省 0。低于任一阈值则有效得分 0、`raw_score` 保留。
+- `column_keys` 可选，省略即全选题库所有列，默认全选；显式提供时必须是该套题的非空、无重复 key 数组（否则 `400 VALIDATION_ERROR`）。服务端保存为有序的 `columns` 快照，之后同一比赛的所有参赛者都只使用这组列。
+- `show_error_hints` 可选，缺省/`null` 表示跟随参赛者个人偏好；`true`/`false` 为比赛级覆盖，必须是布尔值或 `null`（其他类型 `400 VALIDATION_ERROR`）。
+- 响应 `201 { "competition": {...详情} }`，初始 `draft`，生成唯一 `join_code`。
+
+### GET `/api/competitions?scope=all|mine|joined&page=&page_size=`
+
+需登录。`all`：全部非草稿比赛（另加管理员可见全部？草稿仅创建者/管理员可见）；`mine`：我创建的（含草稿）；`joined`：我参加的。返回分页列表，每项含 `is_creator`、`my_participant`、`creator`。
+
+### GET `/api/competitions/{uuid}`
+
+需登录。草稿仅创建者/管理员可见，其他状态所有登录用户可见；不可见 `404 COMPETITION_NOT_FOUND`。响应 `{ "competition": { ..., "bank": {...}, "is_creator": bool, "my_participant": {...}|null, "leaderboard": [...] } }`。非创建者/非管理员拿到的 `join_code` 为 `null`。
+
+### GET `/api/competitions/{uuid}/ws`（WebSocket）
+
+需登录，并携带同源或受信 `FRONTEND_ORIGINS` 的 `Origin`；握手阶段校验 Session 与比赛可见性，失败返回 401/403/404，不会升级为 WebSocket。连接建立后服务端持续发送 JSON 文本消息：
+
+- 初始消息和比赛每次变化后：`{ "type": "competition", "competition": { ...与 GET /api/competitions/{uuid} 相同的详情，按当前连接用户生成 } }`。加入、编辑、发布、开始、开始答题、提交比赛答题、结束、删除等写操作提交后都会触发推送；邀请码仍按查看者身份隐藏。
+- 比赛被删除或对当前用户不再可见：`{ "type": "competition_removed", "uuid": "…" }`，随后服务端关闭连接（4404）。
+- 服务端每 25 秒发送 ping；连接关闭码 4401 表示连接期间用户身份失效（含改密/重置密码/禁用导致的版本变化），1011 表示服务端暂时不可用，4429 表示 WebSocket 连接数超过限制（每用户默认 4、全局默认 32，可配置）。客户端只需接收，无需发送业务消息；断线后先重新拉取详情再重连。
+
+实现：Flask-Sock + 进程内 `CompetitionHub` 广播。广播只包含比赛 uuid，每个接收端在独立应用上下文中按自己的用户身份重新查询详情，因此不会把创建者才可见的邀请码发给其他用户。每个订阅记录 `user_id`，改密/重置/禁用时按用户触发撤回事件；快照同时校验 `session_version`。前端只维持一条 WebSocket，重连期间用 REST 补齐状态。
+
+### PUT `/api/competitions/{uuid}`
+
+仅创建者，仅 `draft` / `open`（否则 `409 COMPETITION_LOCKED` 或 `403`）。可改 `title`、`description`、`min_speed_cpm`、`min_accuracy`、`bank_uuid`、`column_keys`、`show_error_hints`，不要修改 `status`。省略 `column_keys` 时保留已有的列选择；如果更换了 `bank_uuid` 且未提供 `column_keys`，则默认选用新套题的全部列。`show_error_hints` 可传 `null`/`true`/`false`，省略时保留原值。响应 `{ "competition": {...} }`。
+
+### DELETE `/api/competitions/{uuid}`
+
+创建者或管理员；`running` 状态不可删除（`409 COMPETITION_LOCKED`）。删除时保留参赛者的练习历史（`practice_sessions.competition_id` 置空）。响应 `{ "ok": true }`。
+
+### POST `/api/competitions/{uuid}/publish`
+
+仅创建者；`draft → open`，并自动把创建者加入参赛者。其他状态 `409 INVALID_STATUS`。响应 `{ "competition": {...} }`。
+
+### POST `/api/competitions/join`
+
+需登录，请求 `{ "code": "2GUA2KA7" }`（大小写不敏感）。邀请码无效或草稿不可见 `404 COMPETITION_NOT_FOUND`；非 `open` 状态 `409 COMPETITION_NOT_OPEN`。成功返回 `{ "competition": {...} }` 且当前用户成为参赛者（加入后不重复报名）。同一 IP 每 15 分钟最多 30 次邀请码尝试（`JOIN_CODE_FAILURE_LIMIT` / `JOIN_CODE_FAILURE_WINDOW_SECONDS` 可配置），失败尝试计入，成功加入会释放本次尝试，超出 `429 RATE_LIMITED` 并带 `Retry-After`。
+
+> 仅支持凭邀请码加入；原先按比赛 uuid 直接加入的 `POST /api/competitions/{uuid}/join` 已移除（请求返回 404）。
+
+### POST `/api/competitions/{uuid}/start`
+
+仅创建者；仅 `open → running`，至少 1 名参赛者（否则 `409 NO_PARTICIPANTS`）；要求套题仍可用，且比赛所选列在套题中仍然存在（否则 `409 BANK_NOT_AVAILABLE`）。
+
+### POST `/api/competitions/{uuid}/finish`
+
+仅创建者；仅 `running → finished`。结束所有 `in_progress` 参赛者的 session（状态置 `abandoned`，其 participant 也置 `abandoned`），之后不可再开始/提交。比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交由同一进程内可重入锁串行化，并在锁内刷新数据库状态；对象已被并发删除时返回 404。部署固定为单 worker，不支持多 worker 并发写同一数据库。
+
+### POST `/api/competitions/{uuid}/sessions`
+
+需登录；比赛 `running`、当前用户已加入且从未开始过（`participant.session_id` 为空）；套题与所选列必须仍可用。成功 `201 { "session": {...}, "columns": [...], "questions": [...] }`，创建一次计分 session，按比赛创建者选定的列快照题目目标并快照阈值（`min_speed_cpm` / `min_accuracy`）。重复开始 `409 ALREADY_PARTICIPATED`，未加入 `403 NOT_PARTICIPANT`，比赛不在进行中 `409 COMPETITION_NOT_RUNNING`。
+
+### 参赛者状态与排行榜
+
+- `joined`：已加入未开始答题；`in_progress`：答题中（`session_uuid` 指向自己的 session）；`finished`：已提交；`abandoned`：未在比赛结束前提交。
+- `leaderboard` 是数组，每项为 participant 字段 + `user`（`uuid,username,nickname,branch`）+ 完赛者的 `rank`（从 1 开始）。排序：所有 `finished` 在前，依次按 `score` 降序、`speed_cpm` 降序、`accuracy` 降序、`duration_ms` 升序；其他状态排后、`rank` 为空。
+- 未达阈值的完赛者：`score=0`、`raw_score>0`、`threshold_met` 记录在 session 中。比赛 `accuracy` 与练习一致，按已作答单元格计算、未作答不计入；`speed_cpm` 用时由服务端计时。
+
+---
+
+## 5. 管理员
+
+以下接口均需 `role=admin`，否则 `403 FORBIDDEN`。
+
+### GET `/api/admin/banks?status=&page=&page_size=`
+
+审核/管理列表，含 `owner`、`question_count`、`is_competition_set`。`status` 可为 `draft|pending|approved|rejected`，省略表示全部。
+
+### GET `/api/admin/banks/{uuid}`
+
+审核详情，含全部题目、创建者与审核信息。
+
+### POST `/api/admin/banks/{uuid}/review`
+
+仅 `pending` 题库可审核，否则 `409 INVALID_STATUS`。
+
+```json
+{ "action": "approve" }
+{ "action": "reject", "reason": "存在非数字字符" }
+```
+
+`reject` 时 `reason` 必填（非空，≤500 字），否则 `400 REASON_REQUIRED` / `VALIDATION_ERROR`。
+
+### PATCH `/api/admin/banks/{uuid}/competition-set`
+
+管理员指定/取消比赛套题：
+
+```json
+{ "is_competition_set": true }
+```
+
+- 值必须为布尔（`400 VALIDATION_ERROR`）。
+- 设为 `true` 时题库必须 `approved + public`，否则 `409 BANK_NOT_AVAILABLE`；取消指定无此限制。
+- 响应 `{ "bank": { ..., "is_competition_set": true, "questions": [...] } }`。
+
+### GET `/api/admin/users?q=&page=&page_size=`
+
+用户列表；`q` 可按用户名 / 昵称模糊搜索，`%`、`_` 按字面量匹配（自动转义）而非通配符。
+
+### PATCH `/api/admin/users/{uuid}`
+
+```json
+{ "role": "admin", "is_active": true }
+```
+
+字段均可选但至少一个。不能修改当前登录管理员自己的角色或禁用自己（`409 SELF_MODIFICATION`）；至少保留一名可用管理员。
+
+### POST `/api/admin/users/{uuid}/reset-password`
+
+管理员为指定用户设置新的登录密码：`{ "new_password": "至少8位" }`（8–128 位，否则 `400 VALIDATION_ERROR`）。成功 `200 { "ok": true }`，会递增目标用户 `session_version`，立即吊销其所有旧会话/旧 remember Cookie/比赛 WebSocket，并写入 `user.reset_password` 管理日志（不记录密码明文）。管理员禁用（或重新启用）用户也会递增版本使旧 Cookie 永久失效。
+
+### GET `/api/admin/audit-logs?action=&target_type=&page=&page_size=`
+
+管理员查看管理日志，按时间倒序分页。`action` 可为 `user.update`、`user.reset_password`、`bank.review`、`bank.delete`、`competition_set.update`；`target_type` 可为 `user`、`bank`。每项字段：`id`、`action`、`target_type`、`target_uuid`、`detail`、`ip`、`created_at`、`actor`（`uuid`/`username`/`nickname`，用户已删除时为 `null`）。管理日志记录管理员对用户角色/状态、密码重置、题库审核/删除、比赛套题指定的关键操作；普通用户接口调用不属于管理日志。
+
+---
+
+## 6. 实现说明
+
+比赛详情的实时更新通过 `WS /api/competitions/{uuid}/ws`（Flask-Sock）推送，不再轮询。判分逻辑集中在纯函数 `backend/app/services/scoring.py`，比赛服务在 `backend/app/services/competition_service.py`。
+
+安全实现补充：
+
+- 登录、注册、邀请码使用进程内滑动窗口限流器（`backend/app/rate_limit.py`）；WebSocket 通知也在进程内广播。`scripts/start.sh` 使用 Gunicorn **1 个 gthread worker + 多线程**（`THREADS`，默认 64）以共享这些内存状态，每个打开的 WebSocket 占用一个线程；多 worker/多实例部署需换成共享存储与消息总线（如 Redis）。
+- CORS：仅对 `/api` 响应且 Origin 同源或在 `FRONTEND_ORIGINS` 中时返回精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`；预检允许 `Content-Type`、`Accept`，`Vary: Origin`，错误响应同样携带 CORS 头。Flask 不再注册 SPA/静态资源路由（`/`、`/banks`、`/static/...` 均为 404）。
+- 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用可重入锁，并在锁内刷新数据库状态，关闭并发状态转换与删除竞态窗口；普通练习创建/完成/取消用练习锁（锁顺序：比赛→练习），题库写操作用题库锁，管理员用户/最后管理员校验用管理员用户锁，配额检查与创建在同一把锁内；这些锁均为单进程线程锁，部署固定单 worker。
+- 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 按 `user_id` 撤回 WebSocket，快照复核版本；WS 每用户最多 4 个、全局最多 32 个（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限关闭码 4429。
+- 反向代理：`TRUSTED_PROXY_HOPS` 默认 0（不信任 `X-Forwarded-*`）；仅在可信 Nginx 等代理后用该变量设置层数，Werkzeug `ProxyFix` 会重写请求的 remote_addr/scheme/host，使限流与审计使用真实客户端 IP。限流器的预留/释放是原子操作并定期清理过期键。用户名统一转小写（大小写不敏感）。Origin 校验比较完整 `scheme://host[:port]` 而不是只比较 netloc。
+- `duration_ms` 由服务端按 `started_at` 计算；提交输入不限长度，错误/超长格按严格相等判错得 0 分，速度字符每格最多按目标非空白长度封顶；比赛与练习正确率统一使用已作答单元格数作分母。
+- 普通练习未完成会话可通过取消接口删除，取消不计入历史与统计；比赛答题不能取消，但可退出后继续。
+- 每个用户最多 10 个未完成练习（超时普通练习自动置为 `abandoned` 释放额度）、最多 5000 条练习记录（`MAX_ACTIVE_SESSIONS` / `MAX_SESSIONS_PER_USER` / `STALE_SESSION_HOURS` 可配置）。

@@ -1,0 +1,451 @@
+"""End-to-end backend flows for banks, practice and competitions."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from app.extensions import db
+from app.models.practice import PracticeAnswer, PracticeSession
+from app.models.user import User
+from app.utils import utcnow
+
+from tests.conftest import create_bank, login_as, register
+
+
+COLUMNS = [
+    {"header": "姓名"},
+    {"header": "证件号码"},
+    {"header": "账号"},
+    {"header": "金额"},
+]
+ROWS = [
+    ["张三", "11010119900307651X", "000123", "1250.50"],
+    ["李四", "001234567890123456", "62220001", "0.99"],
+]
+
+
+def _approved_bank(app, make_user, *, as_set=False):
+    make_user("alice")
+    make_user("admin", role="admin")
+    alice = login_as(app, "alice")
+    admin = login_as(app, "admin")
+    bank = create_bank(alice, columns=COLUMNS, rows=ROWS)
+    assert alice.post(f"/api/banks/{bank['uuid']}/submit").status_code == 200
+    response = admin.post(
+        f"/api/admin/banks/{bank['uuid']}/review", json={"action": "approve"}
+    )
+    assert response.status_code == 200, response.get_json()
+    if as_set:
+        response = admin.patch(
+            f"/api/admin/banks/{bank['uuid']}/competition-set",
+            json={"is_competition_set": True},
+        )
+        assert response.status_code == 200, response.get_json()
+    return alice, admin, bank
+
+
+def _keys(bank):
+    return {column["header"]: column["key"] for column in bank["columns"]}
+
+
+def _age_session(app, session_uuid, milliseconds):
+    """Server-measured duration: move started_at back in the DB."""
+    with app.app_context():
+        session = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
+        session.started_at = utcnow() - timedelta(milliseconds=milliseconds)
+        db.session.commit()
+
+
+def test_bank_columns_review_and_strict_payloads(app, make_user):
+    make_user("alice")
+    make_user("admin", role="admin")
+    alice = login_as(app, "alice")
+    admin = login_as(app, "admin")
+    bob = app.test_client()
+    register(bob, "bob")
+
+    assert alice.post("/api/banks", json={"name": "无列题库"}).status_code == 400
+    response = alice.post(
+        "/api/banks",
+        json={"name": "测试题库", "columns": [{"header": "姓名"}, {"header": "金额"}]},
+    )
+    assert response.status_code == 201
+    bank = response.get_json()["bank"]
+    assert all(column["key"].startswith("col_") for column in bank["columns"])
+
+    url = f"/api/banks/{bank['uuid']}/questions"
+    payload = {"columns": bank["columns"], "questions": [{"values": ["张三", "10"]}]}
+    assert alice.put(url, json={"questions": payload["questions"]}).status_code == 400
+    assert alice.put(
+        url, json={"columns": payload["columns"], "questions": [["张三", "10"]]}
+    ).status_code == 400
+    assert alice.put(url, json=payload).status_code == 200
+
+    assert alice.post(f"/api/banks/{bank['uuid']}/submit").status_code == 200
+    assert bob.get(f"/api/banks/{bank['uuid']}").status_code == 404
+    assert admin.post(
+        f"/api/admin/banks/{bank['uuid']}/review", json={"action": "reject"}
+    ).status_code == 400
+    assert admin.post(
+        f"/api/admin/banks/{bank['uuid']}/review",
+        json={"action": "reject", "reason": "内容需修改"},
+    ).status_code == 200
+    assert alice.post(f"/api/banks/{bank['uuid']}/submit").status_code == 200
+    assert admin.post(
+        f"/api/admin/banks/{bank['uuid']}/review", json={"action": "approve"}
+    ).status_code == 200
+    assert admin.patch(
+        f"/api/admin/banks/{bank['uuid']}/competition-set",
+        json={"is_competition_set": True},
+    ).status_code == 200
+
+    available = bob.get("/api/banks?scope=available").get_json()["items"]
+    assert [item["uuid"] for item in available] == [bank["uuid"]]
+    assert alice.put(
+        f"/api/banks/{bank['uuid']}/questions", json=payload
+    ).status_code == 409
+
+
+def test_practice_columns_scoring_and_history_snapshot(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user)
+    bob = app.test_client()
+    register(bob, "bob")
+
+    response = bob.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]})
+    assert response.status_code == 201
+    assert len(response.get_json()["columns"]) == 4
+    assert all(len(question["values"]) == 4 for question in response.get_json()["questions"])
+
+    keys = _keys(bank)
+    response = bob.post(
+        "/api/practice/sessions",
+        json={
+            "bank_uuid": bank["uuid"],
+            "column_keys": [keys["金额"], keys["姓名"]],
+        },
+    )
+    assert response.status_code == 201
+    started = response.get_json()
+    assert [column["header"] for column in started["columns"]] == ["姓名", "金额"]
+    assert [question["values"] for question in started["questions"]] == [
+        ["张三", "1250.50"],
+        ["李四", "0.99"],
+    ]
+
+    session_uuid = started["session"]["uuid"]
+    _age_session(app, session_uuid, 60000)
+    response = bob.post(
+        f"/api/practice/sessions/{session_uuid}/finish",
+        json={
+            "duration_ms": 60000,
+            "answers": [
+                {"seq": 1, "inputs": ["张三", "1250.50"]},
+                {"seq": 2, "inputs": ["李四", "1.00"]},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    session = response.get_json()["session"]
+    # Scoring is per cell: row 1 contributes 2 correct cells, row 2 contributes
+    # 1 correct and 1 wrong cell (so 3/4 answered cells are correct). Points
+    # are difficulty-weighted: "张三"=28, "1250.50"=42, "李四"=28.
+    assert session["correct_count"] == 3
+    assert session["wrong_count"] == 1
+    assert session["answered_count"] == 4
+    assert session["total_count"] == 4
+    assert session["raw_score"] == 98
+    assert session["accuracy"] == 0.75
+    assert session["total_chars"] == 15
+    assert session["speed_cpm"] == 15
+    assert [answer["fields_correct"] for answer in session["answers"]] == [
+        [True, True],
+        [True, False],
+    ]
+    assert session["answers"][0]["field_points"] == [28, 42]
+    assert session["answers"][0]["earned_points"] == [28, 42]
+    assert session["answers"][1]["field_points"] == [28, 24]
+    assert session["answers"][1]["earned_points"] == [28, 0]
+    assert "is_correct" not in session["answers"][0]
+
+    assert alice.delete(f"/api/banks/{bank['uuid']}").status_code == 200
+    detail = bob.get(f"/api/practice/sessions/{session_uuid}").get_json()["session"]
+    assert detail["bank_uuid"] is None
+    assert detail["bank_name"] == "测试题库"
+    assert [column["header"] for column in detail["columns"]] == ["姓名", "金额"]
+    assert detail["answers"][0]["target_values"] == ["张三", "1250.50"]
+    history = bob.get("/api/practice/sessions?status=finished").get_json()
+    assert history["pagination"]["total"] == 1
+    assert history["items"][0]["uuid"] == session_uuid
+
+
+def test_competition_columns_thresholds_and_leaderboard(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user, as_set=True)
+    bob = app.test_client()
+    register(bob, "bob")
+    keys = _keys(bank)
+
+    response = alice.post(
+        "/api/competitions",
+        json={
+            "title": "月度比赛",
+            "bank_uuid": bank["uuid"],
+            "min_speed_cpm": 10,
+            "min_accuracy": 0.9,
+            "column_keys": [keys["姓名"], keys["金额"]],
+        },
+    )
+    assert response.status_code == 201, response.get_json()
+    comp = response.get_json()["competition"]
+    comp_uuid = comp["uuid"]
+    assert [column["header"] for column in comp["columns"]] == ["姓名", "金额"]
+
+    assert alice.post(f"/api/competitions/{comp_uuid}/publish").status_code == 200
+    assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["join_code"] is None
+    joined = bob.post("/api/competitions/join", json={"code": comp["join_code"]})
+    assert joined.status_code == 200, joined.get_json()
+    assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
+
+    response = bob.post(f"/api/competitions/{comp_uuid}/sessions")
+    assert response.status_code == 201
+    bob_started = response.get_json()
+    assert [question["values"] for question in bob_started["questions"]] == [
+        ["张三", "1250.50"],
+        ["李四", "0.99"],
+    ]
+    _age_session(app, bob_started["session"]["uuid"], 60000)
+    response = bob.post(
+        f"/api/practice/sessions/{bob_started['session']['uuid']}/finish",
+        json={
+            "duration_ms": 60000,
+            "answers": [
+                {"seq": 1, "inputs": ["张三", "1250.50"]},
+                {"seq": 2, "inputs": ["李四", "0.99"]},
+            ],
+        },
+    )
+    bob_result = response.get_json()["session"]
+    assert bob_result["total_chars"] == 15
+    assert bob_result["speed_cpm"] == 15
+    assert bob_result["threshold_met"] is True
+    assert bob_result["correct_count"] == 4
+    # "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
+    assert bob_result["raw_score"] == 122
+    assert bob_result["score"] == 122
+
+    alice_started = alice.post(f"/api/competitions/{comp_uuid}/sessions").get_json()
+    _age_session(app, alice_started["session"]["uuid"], 60000)
+    response = alice.post(
+        f"/api/practice/sessions/{alice_started['session']['uuid']}/finish",
+        json={
+            "duration_ms": 60000,
+            "answers": [
+                {"seq": 1, "inputs": ["张三", "1250.50"]},
+                {"seq": 2, "inputs": ["李四", "1.00"]},
+            ],
+        },
+    )
+    alice_result = response.get_json()["session"]
+    # Row 1 is fully correct (2 cells); row 2 has 1 correct and 1 wrong cell.
+    # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四").
+    assert alice_result["correct_count"] == 3
+    assert alice_result["wrong_count"] == 1
+    assert alice_result["raw_score"] == 98
+    assert alice_result["accuracy"] == 0.75
+    assert alice_result["threshold_met"] is False
+    assert alice_result["score"] == 0
+
+    detail = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    ranked = [row for row in detail["leaderboard"] if row["status"] == "finished"]
+    assert [row["user"]["username"] for row in ranked] == ["bob", "alice"]
+    assert [row["score"] for row in ranked] == [122, 0]
+    assert [row["rank"] for row in ranked] == [1, 2]
+    assert bob.post(f"/api/competitions/{comp_uuid}/sessions").status_code == 409
+
+    comp_all = alice.post(
+        "/api/competitions", json={"title": "全列比赛", "bank_uuid": bank["uuid"]}
+    ).get_json()["competition"]
+    assert len(comp_all["columns"]) == 4
+
+
+def test_practice_resume_recent_and_cancel(app, make_user):
+    alice, admin, bank = _approved_bank(app, make_user)
+
+    first = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
+    first_uuid = first["session"]["uuid"]
+    _age_session(app, first_uuid, 60000)
+    response = alice.post(
+        f"/api/practice/sessions/{first_uuid}/finish",
+        json={"answers": [{"seq": 1, "inputs": ["张三", "11010119900307651X", "000123", "1250.50"]}]},
+    )
+    assert response.status_code == 200, response.get_json()
+
+    app.config["MAX_ACTIVE_SESSIONS"] = 1
+    active = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
+    active_uuid = active["session"]["uuid"]
+    # Keep the active session older than the finished one: recent must still
+    # surface it so the user can get back in.
+    _age_session(app, active_uuid, 120000)
+
+    stats = alice.get("/api/practice/stats/me?recent=5").get_json()
+    assert stats["session_count"] == 1
+    assert stats["recent"][0]["uuid"] == active_uuid
+    assert stats["recent"][0]["status"] == "in_progress"
+    assert [item["uuid"] for item in stats["recent"]] == [active_uuid, first_uuid]
+    assert stats["recent"][0]["show_error_hints"] is True
+    # Even a tiny recent window always keeps an in-progress attempt available.
+    assert [item["uuid"] for item in alice.get("/api/practice/stats/me?recent=1").get_json()["recent"]] == [
+        active_uuid
+    ]
+    resumed = alice.get(f"/api/practice/sessions/{active_uuid}")
+    assert resumed.status_code == 200
+    assert resumed.get_json()["session"]["status"] == "in_progress"
+
+    # Active quota is full until the user cancels the unfinished attempt.
+    assert alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).status_code == 429
+    assert admin.post(f"/api/practice/sessions/{active_uuid}/cancel").status_code == 403
+    response = alice.post(f"/api/practice/sessions/{active_uuid}/cancel")
+    assert response.status_code == 200
+    assert response.get_json() == {"ok": True}
+    assert alice.get(f"/api/practice/sessions/{active_uuid}").status_code == 404
+    with app.app_context():
+        assert db.session.query(PracticeSession).filter_by(uuid=active_uuid).first() is None
+        assert db.session.query(PracticeAnswer).filter(PracticeAnswer.session_id.is_(None)).count() == 0
+        assert db.session.query(PracticeAnswer).count() == 2
+
+    # Cancellation leaves no history record and does not count toward stats.
+    history = alice.get("/api/practice/sessions").get_json()
+    assert [item["uuid"] for item in history["items"]] == [first_uuid]
+    assert history["pagination"]["total"] == 1
+    stats = alice.get("/api/practice/stats/me?recent=5").get_json()
+    assert stats["session_count"] == 1
+    assert [item["uuid"] for item in stats["recent"]] == [first_uuid]
+
+    # Cancelling released the active-session quota.
+    third = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]})
+    assert third.status_code == 201, third.get_json()
+    assert alice.post(f"/api/practice/sessions/{first_uuid}/cancel").status_code == 409
+
+
+def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user)
+    keys = _keys(bank)
+    started = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
+    session_uuid = started["session"]["uuid"]
+    _age_session(app, session_uuid, 60000)
+    injection = "'; DROP TABLE users; --"
+    script = "<script>alert(1)</script>"
+    overlong = "x" * 300
+    inputs = [injection, script, overlong, "1250.50"]
+    response = alice.post(
+        f"/api/practice/sessions/{session_uuid}/finish",
+        json={"answers": [{"seq": 1, "inputs": inputs}]},
+    )
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()["session"]
+    answer = result["answers"][0]
+    assert answer["input_values"] == inputs
+    assert answer["target_values"] == ["张三", "11010119900307651X", "000123", "1250.50"]
+    assert answer["fields_correct"] == [False, False, False, True]
+    assert answer["earned_points"] == [0, 0, 0, 42]
+    assert result["raw_score"] == 42
+    assert result["correct_count"] == 1
+    assert result["wrong_count"] == 3
+    assert result["answered_count"] == 4
+    assert result["accuracy"] == 0.25
+    # Overlong input is counted for speed only up to the target's non-whitespace
+    # length, so garbage cannot inflate characters-per-minute.
+    assert result["total_chars"] == 2 + 18 + 6 + 7
+    assert result["speed_cpm"] == 33
+    # The SQL-looking input was stored as data and did not touch any table.
+    with app.app_context():
+        assert db.session.query(User).count() == 2
+    assert alice.get("/api/auth/me").status_code == 200
+
+    # A value that is correct except for extra trailing characters still scores 0.
+    amount_only = alice.post(
+        "/api/practice/sessions",
+        json={"bank_uuid": bank["uuid"], "column_keys": [keys["金额"]]},
+    ).get_json()
+    amount_uuid = amount_only["session"]["uuid"]
+    _age_session(app, amount_uuid, 60000)
+    too_long = "1250.50" + "9" * 500
+    response = alice.post(
+        f"/api/practice/sessions/{amount_uuid}/finish",
+        json={"answers": [{"seq": 1, "inputs": [too_long]}]},
+    )
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()["session"]
+    assert result["answers"][0]["input_values"] == [too_long]
+    assert result["answers"][0]["fields_correct"] == [False]
+    assert result["answers"][0]["earned_points"] == [0]
+    assert result["raw_score"] == 0
+    assert result["score"] == 0
+    assert result["total_chars"] == 7
+
+
+def test_error_hint_preference_and_competition_override(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user, as_set=True)
+    me = alice.get("/api/auth/me").get_json()["user"]
+    assert me["show_error_hints"] is True
+    assert alice.patch("/api/auth/preferences", json={}).status_code == 400
+    assert alice.patch("/api/auth/preferences", json={"show_error_hints": "no"}).status_code == 400
+    response = alice.patch("/api/auth/preferences", json={"show_error_hints": False})
+    assert response.status_code == 200
+    assert response.get_json()["user"]["show_error_hints"] is False
+
+    practice = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
+    assert practice["session"]["show_error_hints"] is False
+    assert alice.post(f"/api/practice/sessions/{practice['session']['uuid']}/cancel").status_code == 200
+
+    def start_attempt(payload):
+        response = alice.post(
+            "/api/competitions",
+            json={"title": "提示测试", "bank_uuid": bank["uuid"], **payload},
+        )
+        assert response.status_code == 201, response.get_json()
+        comp = response.get_json()["competition"]
+        assert alice.post(f"/api/competitions/{comp['uuid']}/publish").status_code == 200
+        assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
+        attempt = alice.post(f"/api/competitions/{comp['uuid']}/sessions")
+        assert attempt.status_code == 201, attempt.get_json()
+        return comp, attempt.get_json()["session"]
+
+    # Creator's explicit True overrides the user's personal False.
+    comp_on, session_on = start_attempt({"show_error_hints": True})
+    assert comp_on["show_error_hints"] is True
+    assert session_on["show_error_hints"] is True
+    assert session_on["competition"]["show_error_hints"] is True
+    # Competition attempts cannot be discarded like ordinary practice.
+    refused = alice.post(f"/api/practice/sessions/{session_on['uuid']}/cancel")
+    assert refused.status_code == 409
+    assert refused.get_json()["error"]["code"] == "COMPETITION_SESSION"
+    assert alice.post(f"/api/competitions/{comp_on['uuid']}/finish").status_code == 200
+
+    # Explicit False overrides the personal True.
+    assert alice.patch("/api/auth/preferences", json={"show_error_hints": True}).status_code == 200
+    comp_off, session_off = start_attempt({"show_error_hints": False})
+    assert comp_off["show_error_hints"] is False
+    assert session_off["show_error_hints"] is False
+    assert alice.post(f"/api/competitions/{comp_off['uuid']}/finish").status_code == 200
+
+    # NULL / omitted follows the participant's current personal preference.
+    assert alice.patch("/api/auth/preferences", json={"show_error_hints": False}).status_code == 200
+    comp_inherit, session_inherit = start_attempt({"show_error_hints": None})
+    assert comp_inherit["show_error_hints"] is None
+    assert session_inherit["show_error_hints"] is False
+    assert alice.post(f"/api/competitions/{comp_inherit['uuid']}/finish").status_code == 200
+
+    # Creator can change the override on a draft and invalid values are rejected.
+    draft = alice.post(
+        "/api/competitions", json={"title": "草稿", "bank_uuid": bank["uuid"]}
+    ).get_json()["competition"]
+    assert draft["show_error_hints"] is None
+    updated = alice.put(
+        f"/api/competitions/{draft['uuid']}", json={"show_error_hints": True}
+    )
+    assert updated.status_code == 200
+    assert updated.get_json()["competition"]["show_error_hints"] is True
+    invalid = alice.put(
+        f"/api/competitions/{draft['uuid']}", json={"show_error_hints": "always"}
+    )
+    assert invalid.status_code == 400

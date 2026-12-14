@@ -1,0 +1,29 @@
+[project]
+name = "entry-arena-backend"
+version = "0.1.0"
+description = "Entry Arena API server (Flask + WebSocket + SQLite)"
+requires-python = ">=3.11"
+dependencies = [
+    "flask>=3.0,<4",
+    "flask-sqlalchemy>=3.1,<4",
+    "flask-migrate>=4.0,<5",
+    "flask-login>=0.6,<1",
+    "sqlalchemy>=2.0,<3",
+    "flask-sock>=0.7,<1",
+    "gunicorn>=23,<24",
+    "python-dotenv>=1.0,<2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0,<9",
+]
+
+[tool.uv]
+# This is an application laid out as a top-level `app/` package, not a library
+# to publish; uv manages dependencies without installing the project itself.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

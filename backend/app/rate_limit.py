@@ -129,6 +129,20 @@ class SlidingWindowLimiter:
             self._events.pop(key, None)
             self._windows.pop(key, None)
 
+    def reset_matching(self, predicate) -> int:
+        """Remove every key for which *predicate(key)* is true.
+
+        Returns the number of removed keys.  Used by admins to clear rate-limit
+        lockouts that are not addressable by a single key (login failures are
+        stored per IP + username).
+        """
+        with self._lock:
+            keys = [key for key in self._events if predicate(key)]
+            for key in keys:
+                self._events.pop(key, None)
+                self._windows.pop(key, None)
+            return len(keys)
+
     def clear(self) -> None:
         with self._lock:
             self._events.clear()

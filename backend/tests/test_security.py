@@ -429,3 +429,55 @@ def test_finishing_competition_abandons_inflight_attempt(app, make_user):
     mine = next(p for p in detail["leaderboard"] if p["user"]["username"] == "bob")
     assert mine["status"] == "abandoned"
     assert bob.post(f"/api/competitions/{comp['uuid']}/sessions").status_code == 409
+
+
+def test_admin_clears_user_rate_limit_state(app, make_user):
+    make_user("alice")
+    make_user("admin", role="admin")
+    admin = login_as(app, "admin")
+    full = admin.get("/api/admin/users?q=alice").get_json()["items"][0]
+    alice_uuid = full["uuid"]
+
+    # Clear login lock (both the IP+username and IP-wide windows).
+    app.config["LOGIN_FAILURE_LIMIT"] = 2
+    attacker = app.test_client()
+    for _ in range(2):
+        assert attacker.post(
+            "/api/auth/login", json={"username": "alice", "password": "wrong-pass"}
+        ).status_code == 401
+    assert attacker.post(
+        "/api/auth/login", json={"username": "alice", "password": "password123"}
+    ).status_code == 429
+
+    response = admin.post(f"/api/admin/users/{alice_uuid}/clear-limits")
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["ok"] is True
+    assert response.get_json()["cleared"] >= 2
+    alice = login_as(app, "alice")
+
+    # Clear change-password lock.
+    for _ in range(3):
+        response = alice.post(
+            "/api/auth/change-password",
+            json={"current_password": "wrong-pass", "new_password": "newpassword456"},
+        )
+    assert response.status_code == 429
+    response = admin.post(f"/api/admin/users/{alice_uuid}/clear-rate-limit")
+    assert response.status_code == 200
+    response = alice.post(
+        "/api/auth/change-password",
+        json={"current_password": "password123", "new_password": "newpassword456"},
+    )
+    assert response.status_code == 200, response.get_json()
+
+    # PATCH can also clear limits; aliases are documented as equivalent.
+    response = admin.patch(
+        f"/api/admin/users/{alice_uuid}", json={"clear_rate_limits": True}
+    )
+    assert response.status_code == 200
+    assert "cleared" in response.get_json()
+    assert admin.post(f"/api/admin/users/{alice_uuid}/reset-limits").status_code == 200
+
+    logs = admin.get("/api/admin/audit-logs?action=user.clear_limits").get_json()
+    assert logs["pagination"]["total"] >= 1
+    assert logs["items"][0]["target_uuid"] == alice_uuid

@@ -47,7 +47,7 @@ def list_competitions():
 @login_required
 def join_by_code():
     limiter = limiter_from_app(current_app._get_current_object())
-    key = f"join-code:{request.remote_addr or 'unknown'}"
+    key = f"join-code:{request.remote_addr or 'unknown'}:{current_user.id}"
     allowed, retry, token = limiter.try_reserve(
         key,
         current_app.config.get("JOIN_CODE_FAILURE_LIMIT", 30),

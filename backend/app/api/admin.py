@@ -5,12 +5,13 @@ from __future__ import annotations
 import threading
 from functools import wraps
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_login import current_user, login_required
 from sqlalchemy import func, or_, select
 
 from app.extensions import db
 from app.models.user import User
+from app.rate_limit import limiter_from_app
 from app.realtime import revoke_user_sockets
 from app.services import audit_service, bank_service
 from app.utils import ApiError, clean_password, get_pagination, json_body, paginated
@@ -136,8 +137,22 @@ def update_user(uuid: str):
     if user is None:
         raise ApiError("USER_NOT_FOUND", "用户不存在", 404)
     data = json_body()
-    if "role" not in data and "is_active" not in data:
+    clear_limits = data.get("clear_rate_limits", False)
+    if not isinstance(clear_limits, bool):
+        raise ApiError("VALIDATION_ERROR", "clear_rate_limits 必须是布尔值", 400)
+    if "role" not in data and "is_active" not in data and not clear_limits:
         raise ApiError("VALIDATION_ERROR", "没有可修改的字段", 400)
+    if "role" not in data and "is_active" not in data:
+        cleared = _clear_user_rate_limits(user)
+        audit_service.record(
+            current_user,
+            "user.clear_limits",
+            "user",
+            user.uuid,
+            {"username": user.username, "cleared": cleared},
+        )
+        db.session.commit()
+        return jsonify({"user": user.to_dict(), "cleared": cleared})
 
     new_role = data.get("role", user.role)
     if new_role not in ("user", "admin"):
@@ -184,7 +199,71 @@ def update_user(uuid: str):
     db.session.commit()
     if old_active and not new_active:
         revoke_user_sockets(user.id)
-    return jsonify({"user": user.to_dict()})
+    cleared = _clear_user_rate_limits(user) if clear_limits else 0
+    if clear_limits:
+        audit_service.record(
+            current_user,
+            "user.clear_limits",
+            "user",
+            user.uuid,
+            {"username": user.username, "cleared": cleared},
+        )
+        db.session.commit()
+    return jsonify({"user": user.to_dict(), "cleared": cleared})
+
+
+def _clear_user_rate_limits(user: User) -> int:
+    """Clear in-memory rate-limit windows associated with one user.
+
+    Login failures are keyed by IP + username, change-password failures by
+    user id and invite-code failures by IP + user id.  Once the matching login
+    keys are found, also clear the corresponding IP-wide login window: without
+    that the user would still be blocked by ``login-ip:<ip>``.
+    """
+    limiter = limiter_from_app(current_app._get_current_object())
+    username = user.username
+    login_suffix = f":{username}"
+    change_key = f"change-password:{user.id}"
+    join_suffix = f":{user.id}"
+    matched_ips: set[str] = set()
+
+    def is_user_key(key: str) -> bool:
+        if key == change_key:
+            return True
+        if key.startswith("login:") and key.endswith(login_suffix):
+            matched_ips.add(key[len("login:") : -len(login_suffix)])
+            return True
+        if key.startswith("join-code:") and key.endswith(join_suffix):
+            return True
+        return False
+
+    cleared = limiter.reset_matching(is_user_key)
+    for ip in matched_ips:
+        limiter.reset(f"login-ip:{ip}")
+        cleared += 1
+    return cleared
+
+
+@bp.post("/users/<uuid>/clear-limits")
+@bp.post("/users/<uuid>/reset-limits")
+@bp.post("/users/<uuid>/clear-rate-limit")
+@login_required
+@admin_required
+@_admin_user_serialized
+def clear_user_limits(uuid: str):
+    user = db.session.scalar(select(User).where(User.uuid == uuid))
+    if user is None:
+        raise ApiError("USER_NOT_FOUND", "用户不存在", 404)
+    cleared = _clear_user_rate_limits(user)
+    audit_service.record(
+        current_user,
+        "user.clear_limits",
+        "user",
+        user.uuid,
+        {"username": user.username, "cleared": cleared},
+    )
+    db.session.commit()
+    return jsonify({"ok": True, "cleared": cleared})
 
 
 @bp.post("/users/<uuid>/reset-password")

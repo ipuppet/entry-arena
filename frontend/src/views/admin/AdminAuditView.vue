@@ -14,6 +14,7 @@ const pagination = ref({ page: 1, page_size: PAGE_SIZE, total: 0, pages: 0 })
 const ACTIONS = [
   { value: 'user.update', label: '修改用户角色 / 状态' },
   { value: 'user.reset_password', label: '重置用户密码' },
+  { value: 'user.clear_limits', label: '清除用户限流记录' },
   { value: 'bank.review', label: '审核题库' },
   { value: 'bank.delete', label: '管理员删除他人题库' },
   { value: 'competition_set.update', label: '指定 / 取消比赛套题' },

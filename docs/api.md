@@ -421,9 +421,13 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 管理员为指定用户设置新的登录密码：`{ "new_password": "至少8位" }`（8–128 位，否则 `400 VALIDATION_ERROR`）。成功 `200 { "ok": true }`，会递增目标用户 `session_version`，立即吊销其所有旧会话/旧 remember Cookie/比赛 WebSocket，并写入 `user.reset_password` 管理日志（不记录密码明文）。管理员禁用（或重新启用）用户也会递增版本使旧 Cookie 永久失效。
 
+### POST `/api/admin/users/{uuid}/clear-limits`
+
+管理员清除指定用户的受控状态记录（当前为进程内限流状态）：登录失败（`login:<ip>:<username>` 及其 IP 维度 `login-ip:<ip>`）、修改密码失败（`change-password:<user id>`）、邀请码尝试（`join-code:<ip>:<user id>`）。成功返回 `200 { "ok": true, "cleared": N }`，并写入 `user.clear_limits` 管理日志。别名：`/reset-limits`、`/clear-rate-limit`，以及 `PATCH /api/admin/users/{uuid}` 携带 `{ "clear_rate_limits": true }`；账号被禁用（`is_active=false`）等持久状态不由此接口修改。
+
 ### GET `/api/admin/audit-logs?action=&target_type=&page=&page_size=`
 
-管理员查看管理日志，按时间倒序分页。`action` 可为 `user.update`、`user.reset_password`、`bank.review`、`bank.delete`、`competition_set.update`；`target_type` 可为 `user`、`bank`。每项字段：`id`、`action`、`target_type`、`target_uuid`、`detail`、`ip`、`created_at`、`actor`（`uuid`/`username`/`nickname`，用户已删除时为 `null`）。管理日志记录管理员对用户角色/状态、密码重置、题库审核/删除、比赛套题指定的关键操作；普通用户接口调用不属于管理日志。
+管理员查看管理日志，按时间倒序分页。`action` 可为 `user.update`、`user.reset_password`、`user.clear_limits`、`bank.review`、`bank.delete`、`competition_set.update`；`target_type` 可为 `user`、`bank`。每项字段：`id`、`action`、`target_type`、`target_uuid`、`detail`、`ip`、`created_at`、`actor`（`uuid`/`username`/`nickname`，用户已删除时为 `null`）。管理日志记录管理员对用户角色/状态、密码重置、题库审核/删除、比赛套题指定的关键操作；普通用户接口调用不属于管理日志。
 
 ---
 

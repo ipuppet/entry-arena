@@ -77,6 +77,31 @@ async function toggleActive(user) {
   }
 }
 
+async function clearLimits(user) {
+  if (busyUuid.value) return
+  if (
+    !window.confirm(
+      `确定清除用户「${user.nickname}」（${user.username}）的登录、修改密码和邀请码等限流记录吗？`
+    )
+  )
+    return
+  busyUuid.value = user.uuid
+  try {
+    const { data } = await api.post(`/admin/users/${user.uuid}/clear-limits`)
+    notify(
+      data.cleared > 0
+        ? `已清除 ${user.nickname} 的 ${data.cleared} 项限流记录`
+        : `${user.nickname} 当前没有被限流的记录`,
+      'success'
+    )
+    await load()
+  } catch {
+    // toast shown by interceptor
+  } finally {
+    busyUuid.value = ''
+  }
+}
+
 function isSelf(user) {
   return user.uuid === auth.user?.uuid
 }
@@ -129,7 +154,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>用户管理</h1>
-        <p>查看全部用户，启用 / 禁用账号或调整角色。不能禁用或降级当前登录的管理员账号。</p>
+        <p>查看全部用户，启用 / 禁用账号、调整角色、重置密码或清除登录限流等受控状态。不能禁用或降级当前登录的管理员账号。</p>
       </div>
       <div class="actions">
         <input
@@ -203,6 +228,15 @@ onMounted(load)
                     @click="openResetPassword(user)"
                   >
                     重置密码
+                  </button>
+                  <button
+                    class="btn btn-sm"
+                    type="button"
+                    :disabled="busyUuid === user.uuid || resetSaving"
+                    title="清除该用户的登录失败、修改密码、邀请码等限流记录"
+                    @click="clearLimits(user)"
+                  >
+                    清除限制
                   </button>
                 </div>
               </td>

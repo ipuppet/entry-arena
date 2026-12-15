@@ -41,6 +41,11 @@ const routes = [
     component: () => import('../views/BankEditView.vue'),
   },
   {
+    path: '/profile',
+    name: 'profile',
+    component: () => import('../views/ProfileView.vue'),
+  },
+  {
     path: '/history',
     name: 'history',
     component: () => import('../views/HistoryView.vue'),

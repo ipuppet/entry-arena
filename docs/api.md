@@ -56,7 +56,11 @@
 
 ### GET `/api/auth/me`
 
-需登录。返回 `{ "user": { "uuid", "username", "nickname", "branch", "role", "is_active", "show_error_hints", "allow_answer_revision", "created_at" } }`；未登录返回 `401 UNAUTHORIZED`。`show_error_hints` 是用户的错误单元格提示偏好，默认 `true`；`allow_answer_revision` 控制普通练习中是否允许退回修改已提交的题目，默认 `false`。
+需登录。返回 `{ "user": { "uuid", "username", "nickname", "branch", "role", "is_active", "show_error_hints", "allow_answer_revision", "created_at" } }`；未登录返回 `401 UNAUTHORIZED`。`show_error_hints` 是用户的错误单元格提示偏好，默认 `true`；`allow_answer_revision` 控制普通练习中是否允许退回修改已提交的题目，默认 `true`。
+
+### PATCH `/api/auth/profile`（别名 PATCH `/api/auth/me`）
+
+需登录，用于在「个人资料」页面修改当前用户信息。请求 `{ "nickname": "新昵称", "branch": "新支行" }`（至少提供一个可修改字段）；`nickname` 1–32 字，`branch` 1–64 字，非法返回 `400 VALIDATION_ERROR`。用户名暂不可修改：请求中带有不同的 `username` 返回 `400 USERNAME_IMMUTABLE` 且不修改任何字段，带原用户名则忽略。成功返回 `200 { "user": {...} }`。
 
 ### PATCH `/api/auth/preferences`
 
@@ -106,7 +110,7 @@
 
 ### POST `/api/banks`
 
-需登录，任何用户均可创建（每位用户最多 20 个题库，`MAX_BANKS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：`{ "name": "柜面业务录入", "description": "", "visibility": "public", "columns": [{ "header": "姓名" }, { "header": "证件号码" }, { "header": "账号" }, { "header": "金额" }] }`。`columns` **必填**且为 1–12 个 `{key?, header}` 对象（省略、空数组或字符串数组返回 `400 VALIDATION_ERROR`）。响应 `201 { "bank": {...} }`，初始 `draft`、题数 0，列 key 由服务端生成。`visibility=private` 表示仅自己保存、自己练习的自有题库。
+需登录，任何用户均可创建（每位用户最多 20 个题库，`MAX_BANKS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：`{ "name": "柜面业务录入", "description": "", "visibility": "private", "columns": [{ "header": "姓名" }, { "header": "证件号码" }, { "header": "账号" }, { "header": "金额" }] }`。`columns` **必填**且为 1–12 个 `{key?, header}` 对象（省略、空数组或字符串数组返回 `400 VALIDATION_ERROR`）。响应 `201 { "bank": {...} }`，初始 `draft`、题数 0，列 key 由服务端生成。`visibility` 默认 `private`，表示仅自己保存、自己练习的自有题库；设为 `public` 后仍需提交审核并通过才对外可见。
 
 ### GET `/api/banks/{uuid}`
 
@@ -177,7 +181,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 需登录。请求：`{ "bank_uuid": "…", "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"] }`。`column_keys` 可选，**省略即全选**题库的所有列；显式提供时必须是非空、无重复且都属于该题库的 key 数组（否则 `400 VALIDATION_ERROR`）。服务端按题库列顺序保存/返回所选子集。
 
-- 只有 `approved` 的题库可以开始计分练习（私有题库仅创建者可练）；否则 `409 BANK_NOT_APPROVED`；无权限/不可见 `404`。
+- 创建者可以对自己任意审核状态（`draft`/`pending`/`approved`/`rejected`）、任意可见性的题库开始计分练习；其他用户只能练习 `approved + public` 题库，未审核或私有题库对其不可见（`404`），已公开但未审核时不能练习。比赛仍需 `approved + public` 且管理员指定的套题。
 - 服务端在创建时把所选列的 `{key, header}` 快照到 `practice_sessions.columns`，并把每道题对应列的目标值快照到 `practice_answers.target_values`，之后题库被修改/删除不影响本次判定。
 - 响应 `201`：
 

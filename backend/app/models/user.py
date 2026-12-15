@@ -33,7 +33,7 @@ class User(UserMixin, db.Model):
     # Whether an attempt may reopen an already committed row and change it
     # before the session is finished.  Competitions can override this.
     allow_answer_revision = db.Column(
-        db.Boolean, nullable=False, default=False, server_default="0"
+        db.Boolean, nullable=False, default=True, server_default="1"
     )
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)

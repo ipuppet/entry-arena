@@ -1,11 +1,16 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import api from '../api/client'
+import ColumnPicker from '../components/ColumnPicker.vue'
 import { notify } from '../notify'
 import { useAuthStore } from '../stores/auth'
+import { usePracticeStore } from '../stores/practice'
 import { columnsText, formatDateTime, statusLabel } from '../utils/format'
 
 const auth = useAuthStore()
+const practice = usePracticeStore()
+const router = useRouter()
 const PAGE_SIZE = 10
 
 const loading = ref(true)
@@ -18,6 +23,10 @@ const previewBank = ref(null)
 const previewQuestions = ref([])
 const previewColumns = ref([])
 const previewLoading = ref(false)
+
+const pickerBank = ref(null)
+const selectedKeys = ref([])
+const startingUuid = ref('')
 
 const pages = computed(() => pagination.value.pages || 0)
 
@@ -65,7 +74,16 @@ async function toggleVisibility(bank) {
   busyUuid.value = bank.uuid
   try {
     await api.put(`/banks/${bank.uuid}`, { visibility: next })
-    notify(next === 'public' ? '已设为公开，无需重新审核' : '已设为私有', 'success')
+    if (next === 'public') {
+      notify(
+        bank.status === 'approved'
+          ? '已设为公开，无需重新审核'
+          : '已设为公开，提交审核并通过后其他用户才能看到',
+        'success'
+      )
+    } else {
+      notify('已设为私有', 'success')
+    }
     await load()
   } catch {
     // toast shown by interceptor
@@ -128,6 +146,37 @@ async function openPreview(bank) {
   }
 }
 
+function canSubmit(bank) {
+  return isOwner(bank) && bank.visibility === 'public' && canEdit(bank)
+}
+
+function openPicker(bank) {
+  if (startingUuid.value) return
+  pickerBank.value = bank
+  selectedKeys.value = (bank.columns || []).map((col) => col.key)
+}
+
+function closePicker() {
+  if (startingUuid.value) return
+  pickerBank.value = null
+  selectedKeys.value = []
+}
+
+async function confirmPractice() {
+  const bank = pickerBank.value
+  if (!bank || selectedKeys.value.length === 0 || startingUuid.value) return
+  startingUuid.value = bank.uuid
+  try {
+    const sessionUuid = await practice.start(bank.uuid, selectedKeys.value)
+    pickerBank.value = null
+    router.push({ name: 'practice', params: { sessionUuid } })
+  } catch {
+    // toast shown by interceptor
+  } finally {
+    startingUuid.value = ''
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -136,7 +185,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>题库</h1>
-        <p>这里展示所有公开题库，以及你创建的题库。提交审核后内容锁定；可见性可随时切换，无需重新审核。</p>
+        <p>这里展示所有公开题库，以及你创建的题库。新建题库默认私有，保存后即可自己练习；公开题库或设为比赛套题需单独提交管理员审核，审核通过后内容锁定。</p>
       </div>
       <div class="actions">
         <RouterLink class="btn btn-primary" to="/banks/new">+ 新建题库</RouterLink>
@@ -195,6 +244,14 @@ onMounted(load)
               <td>
                 <div class="actions">
                   <button class="btn btn-sm" type="button" @click="openPreview(bank)">预览</button>
+                  <button
+                    class="btn btn-sm btn-primary"
+                    type="button"
+                    :disabled="!!startingUuid"
+                    @click="openPicker(bank)"
+                  >
+                    开始练习
+                  </button>
                   <RouterLink
                     v-if="canEdit(bank)"
                     class="btn btn-sm"
@@ -203,7 +260,7 @@ onMounted(load)
                     编辑
                   </RouterLink>
                   <button
-                    v-if="canEdit(bank)"
+                    v-if="canSubmit(bank)"
                     class="btn btn-sm btn-primary"
                     type="button"
                     :disabled="busyUuid === bank.uuid"
@@ -211,6 +268,13 @@ onMounted(load)
                   >
                     提交审核
                   </button>
+                  <span
+                    v-if="isOwner(bank) && canEdit(bank) && bank.visibility === 'private'"
+                    class="muted small"
+                    title="私有题库无需审核，保存后即可自己练习"
+                  >
+                    私有题库无需审核
+                  </span>
                   <button
                     v-if="isOwner(bank) && (bank.status === 'pending' || bank.status === 'approved')"
                     class="btn btn-sm"
@@ -273,6 +337,31 @@ onMounted(load)
               </tr>
             </tbody>
           </table>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="pickerBank" class="modal-backdrop" @click.self="closePicker">
+      <div class="modal" style="max-width: 620px" role="dialog" aria-modal="true" aria-labelledby="bank-practice-title">
+        <div class="modal-header">
+          <div>
+            <h2 id="bank-practice-title">选择练习列</h2>
+            <p class="muted small">{{ pickerBank.name }} · 默认全选，可取消不需要的列</p>
+          </div>
+          <button class="modal-close" type="button" aria-label="关闭" :disabled="!!startingUuid" @click="closePicker">×</button>
+        </div>
+        <ColumnPicker :columns="pickerBank.columns" v-model="selectedKeys" />
+        <p class="muted small">本次练习只显示并判定勾选的列；完成后的记录会保留本次使用的列快照。</p>
+        <div class="row-actions" style="margin-top: 14px">
+          <button
+            class="btn btn-primary"
+            type="button"
+            :disabled="!selectedKeys.length || !!startingUuid"
+            @click="confirmPractice"
+          >
+            <span v-if="startingUuid === pickerBank.uuid" class="spinner"></span>开始练习
+          </button>
+          <button class="btn btn-ghost" type="button" :disabled="!!startingUuid" @click="closePicker">取消</button>
         </div>
       </div>
     </div>

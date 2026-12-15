@@ -84,9 +84,10 @@ def create_session(
 ) -> dict:
     """Start a practice session (or return a non-scored preview).
 
-    Only `approved` banks (or the owner's own approved private bank) can be
-    practiced.  The owner may preview their draft/rejected/pending bank: that
-    returns the questions but creates no session and stores nothing.
+    The owner can practice their own bank in any review state (including
+    draft/pending/rejected) and regardless of visibility (banks default to
+    private).  Other users can only practice approved public banks.  The owner
+    may also preview their unapproved bank without creating a scored session.
     ``column_keys`` selects the columns to practise; omitted means all.  When
     ``competition`` is supplied the session snapshots its thresholds and is
     linked to that competition.
@@ -117,8 +118,10 @@ def create_session(
             "questions": payloads,
         }
 
-    if bank.status != "approved":
-        raise ApiError("BANK_NOT_APPROVED", "题库尚未通过审核，不能开始练习", 409)
+    if bank.status != "approved" and bank.owner_id != user.id:
+        raise ApiError(
+            "BANK_NOT_APPROVED", "题库尚未通过审核，仅创建者可以练习", 409
+        )
     if bank.visibility != "public" and bank.owner_id != user.id:
         raise ApiError("BANK_NOT_APPROVED", "题库未公开，不能开始练习", 409)
     if not questions:

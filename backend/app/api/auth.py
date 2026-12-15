@@ -148,6 +148,35 @@ def me():
     return jsonify({"user": current_user.to_dict()})
 
 
+@bp.patch("/profile")
+@bp.patch("/me")
+@login_required
+def update_profile():
+    """Update the current user's editable profile fields.
+
+    Usernames are immutable for now: supplying a different username is
+    rejected so the client cannot silently believe it was changed.
+    """
+    data = json_body()
+    if "username" in data:
+        username = data.get("username")
+        if not isinstance(username, str) or username.strip().lower() != current_user.username:
+            raise ApiError("USERNAME_IMMUTABLE", "用户名暂不支持修改", 400)
+    updates: dict[str, str] = {}
+    if "nickname" in data:
+        updates["nickname"] = clean_text(data.get("nickname"), "昵称", 1, 32)
+    if "branch" in data:
+        updates["branch"] = clean_text(data.get("branch"), "支行", 1, 64)
+    if not updates:
+        raise ApiError(
+            "VALIDATION_ERROR", "缺少可修改的用户信息（nickname 或 branch）", 400
+        )
+    for key, value in updates.items():
+        setattr(current_user, key, value)
+    db.session.commit()
+    return jsonify({"user": current_user.to_dict()})
+
+
 @bp.patch("/preferences")
 @login_required
 def update_preferences():

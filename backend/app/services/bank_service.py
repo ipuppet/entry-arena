@@ -162,7 +162,7 @@ def _clean_description(value) -> str:
 
 def _clean_visibility(value) -> str:
     if value is None:
-        return "public"
+        return "private"
     if value not in BANK_VISIBILITIES:
         raise ApiError("VALIDATION_ERROR", "visibility 只能是 public 或 private", 400)
     return value

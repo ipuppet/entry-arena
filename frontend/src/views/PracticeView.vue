@@ -91,7 +91,7 @@ const allowRevision = computed(() => {
   if (auth.user && typeof auth.user.allow_answer_revision === 'boolean') {
     return auth.user.allow_answer_revision
   }
-  return false
+  return true
 })
 
 const tableStyle = computed(() => ({

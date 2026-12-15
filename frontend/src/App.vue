@@ -19,11 +19,11 @@ const pwForm = ref({ current_password: '', new_password: '', confirm: '' })
 const showPrefsModal = ref(false)
 const prefsSaving = ref(false)
 const prefShowErrorHints = ref(true)
-const prefAllowRevision = ref(false)
+const prefAllowRevision = ref(true)
 
 function openPrefsModal() {
   prefShowErrorHints.value = auth.user?.show_error_hints !== false
-  prefAllowRevision.value = auth.user?.allow_answer_revision === true
+  prefAllowRevision.value = auth.user?.allow_answer_revision !== false
   showPrefsModal.value = true
 }
 
@@ -124,6 +124,7 @@ async function handleLogout() {
             {{ auth.user?.nickname }}
             <small v-if="auth.isAdmin" class="role-badge">管理员</small>
           </span>
+          <RouterLink class="btn btn-ghost btn-sm" to="/profile">个人资料</RouterLink>
           <button class="btn btn-ghost btn-sm" type="button" @click="openPrefsModal">偏好设置</button>
           <button class="btn btn-ghost btn-sm" type="button" @click="openPasswordModal">修改密码</button>
           <button class="btn btn-ghost btn-sm" type="button" @click="handleLogout">退出</button>

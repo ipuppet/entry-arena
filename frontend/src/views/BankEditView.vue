@@ -23,7 +23,7 @@ const lockedMessage = ref('')
 
 const name = ref('')
 const description = ref('')
-const visibility = ref('public')
+const visibility = ref('private')
 const columns = ref([])
 const questionsText = ref('')
 const headerEls = []
@@ -202,7 +202,7 @@ async function loadBank() {
   }
 }
 
-async function save(submitAfter) {
+async function save() {
   if (!canSave.value) {
     if (validation.value) notify(validation.value, 'error')
     return
@@ -226,10 +226,7 @@ async function save(submitAfter) {
       questions: parsed.value.rows,
     })
     syncColumns(data.bank?.columns)
-    if (submitAfter) {
-      await api.post(`/banks/${currentUuid.value}/submit`)
-    }
-    notify(submitAfter ? '已保存并提交审核' : '已保存为草稿', 'success')
+    notify('题库已保存', 'success')
     router.push('/banks')
   } catch {
     // toast shown by interceptor; stay on page so the user's input is not lost
@@ -283,10 +280,10 @@ onMounted(loadBank)
       <div class="form-row" style="max-width: 280px">
         <label class="form-label" for="bank-vis">可见性</label>
         <select id="bank-vis" v-model="visibility" class="select">
-          <option value="public">公开（所有用户可查看和练习）</option>
-          <option value="private">私有（仅自己可用）</option>
+          <option value="private">私有（默认，仅自己可用）</option>
+          <option value="public">公开（审核通过后所有用户可查看和练习）</option>
         </select>
-        <div class="form-hint">可见性可随时在题库列表中切换，无需重新审核；题目内容仍在提交审核后锁定。</div>
+        <div class="form-hint">私有题库保存后即可自己练习，无需审核；公开题库或设为比赛套题需要单独提交管理员审核。</div>
       </div>
 
       <div class="form-row">
@@ -366,13 +363,11 @@ onMounted(loadBank)
       <p v-if="validation && (name || questionsText)" class="form-error">{{ validation }}</p>
 
       <div class="row-actions" style="margin-top: 16px">
-        <button class="btn btn-primary" type="button" :disabled="!canSave" @click="save(false)">
-          <span v-if="saving" class="spinner"></span>保存草稿
-        </button>
-        <button class="btn" type="button" :disabled="!canSave" @click="save(true)">
-          <span v-if="saving" class="spinner"></span>保存并提交审核
+        <button class="btn btn-primary" type="button" :disabled="!canSave" @click="save">
+          <span v-if="saving" class="spinner"></span>保存
         </button>
         <RouterLink class="btn btn-ghost" to="/banks">取消</RouterLink>
+        <span class="form-hint" style="margin: 0">提交审核请在题库列表中进行。</span>
       </div>
     </div>
   </div>

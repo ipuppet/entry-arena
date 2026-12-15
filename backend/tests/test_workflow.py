@@ -67,7 +67,11 @@ def test_bank_columns_review_and_strict_payloads(app, make_user):
     assert alice.post("/api/banks", json={"name": "无列题库"}).status_code == 400
     response = alice.post(
         "/api/banks",
-        json={"name": "测试题库", "columns": [{"header": "姓名"}, {"header": "金额"}]},
+        json={
+            "name": "测试题库",
+            "visibility": "public",
+            "columns": [{"header": "姓名"}, {"header": "金额"}],
+        },
     )
     assert response.status_code == 201
     bank = response.get_json()["bank"]
@@ -617,16 +621,16 @@ def test_error_hint_preference_and_competition_override(app, make_user):
 def test_answer_revision_preference_and_competition_override(app, make_user):
     alice, _, bank = _approved_bank(app, make_user, as_set=True)
     me = alice.get("/api/auth/me").get_json()["user"]
-    assert me["allow_answer_revision"] is False
+    assert me["allow_answer_revision"] is True
     assert alice.patch(
         "/api/auth/preferences", json={"allow_answer_revision": "yes"}
     ).status_code == 400
-    response = alice.patch("/api/auth/preferences", json={"allow_answer_revision": True})
+    response = alice.patch("/api/auth/preferences", json={"allow_answer_revision": False})
     assert response.status_code == 200
-    assert response.get_json()["user"]["allow_answer_revision"] is True
+    assert response.get_json()["user"]["allow_answer_revision"] is False
 
     practice = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
-    assert practice["session"]["allow_answer_revision"] is True
+    assert practice["session"]["allow_answer_revision"] is False
     assert alice.post(f"/api/practice/sessions/{practice['session']['uuid']}/cancel").status_code == 200
 
     def start_attempt(payload):
@@ -653,6 +657,7 @@ def test_answer_revision_preference_and_competition_override(app, make_user):
     assert alice.post(f"/api/competitions/{comp_off['uuid']}/finish").status_code == 200
 
     # NULL / omitted follows the participant's current personal preference.
+    assert alice.patch("/api/auth/preferences", json={"allow_answer_revision": True}).status_code == 200
     comp_inherit, session_inherit = start_attempt({"allow_answer_revision": None})
     assert comp_inherit["allow_answer_revision"] is None
     assert session_inherit["allow_answer_revision"] is True
@@ -681,3 +686,107 @@ def test_answer_revision_preference_and_competition_override(app, make_user):
         json={"allow_answer_revision": "yes"},
     )
     assert invalid.status_code == 400
+
+
+def test_profile_update_cannot_change_username(app, make_user):
+    make_user("alice")
+    alice = login_as(app, "alice")
+
+    response = alice.patch(
+        "/api/auth/profile", json={"nickname": " 新昵称 ", "branch": " 新支行 "}
+    )
+    assert response.status_code == 200, response.get_json()
+    user = response.get_json()["user"]
+    assert user["nickname"] == "新昵称"
+    assert user["branch"] == "新支行"
+    assert user["username"] == "alice"
+
+    me = alice.get("/api/auth/me").get_json()["user"]
+    assert me["nickname"] == "新昵称"
+    assert me["branch"] == "新支行"
+
+    # A different username is rejected and nothing is changed.
+    response = alice.patch(
+        "/api/auth/profile", json={"username": "bob", "nickname": "不应保存"}
+    )
+    assert response.status_code == 400
+    assert response.get_json()["error"]["code"] == "USERNAME_IMMUTABLE"
+    me = alice.get("/api/auth/me").get_json()["user"]
+    assert me["username"] == "alice"
+    assert me["nickname"] == "新昵称"
+
+    # Supplying the unchanged username is harmless.
+    response = alice.patch(
+        "/api/auth/profile", json={"username": "alice", "nickname": "再改一次"}
+    )
+    assert response.status_code == 200
+    assert response.get_json()["user"]["username"] == "alice"
+
+    assert alice.patch("/api/auth/profile", json={"nickname": ""}).status_code == 400
+    assert alice.patch("/api/auth/profile", json={"branch": ""}).status_code == 400
+    assert alice.patch("/api/auth/profile", json={}).status_code == 400
+
+
+def test_private_unreviewed_bank_is_practicable_only_by_owner(app, make_user):
+    make_user("alice")
+    make_user("bob")
+    alice = login_as(app, "alice")
+    bob = login_as(app, "bob")
+
+    created = alice.post(
+        "/api/banks",
+        json={"name": "我的私有题库", "columns": [{"header": "姓名"}]},
+    )
+    assert created.status_code == 201
+    bank = created.get_json()["bank"]
+    # Default visibility is private.
+    assert bank["visibility"] == "private"
+    assert bank["status"] == "draft"
+    assert alice.put(
+        f"/api/banks/{bank['uuid']}/questions",
+        json={"columns": bank["columns"], "questions": [{"values": ["张三"]}]},
+    ).status_code == 200
+
+    # The owner can practice an unapproved bank without submitting it.
+    response = alice.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"], "preview": False}
+    )
+    assert response.status_code == 201, response.get_json()
+    session = response.get_json()["session"]
+    assert session["bank_uuid"] == bank["uuid"]
+    assert alice.post(f"/api/practice/sessions/{session['uuid']}/cancel").status_code == 200
+
+    # Other users can neither see nor practice it.
+    assert bob.get(f"/api/banks/{bank['uuid']}").status_code == 404
+    assert bob.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"]}
+    ).status_code == 404
+    assert bob.get("/api/banks?scope=available").get_json()["items"] == []
+    assert bob.get("/api/banks?scope=all").get_json()["items"] == []
+
+    # Even after submission, only the owner may practice it until approved.
+    assert alice.post(f"/api/banks/{bank['uuid']}/submit").status_code == 200
+    assert alice.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"]}
+    ).status_code == 201
+    assert bob.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"]}
+    ).status_code == 404
+
+    # Making it public while unapproved still requires review before others
+    # can see or practice it.
+    assert alice.put(
+        f"/api/banks/{bank['uuid']}", json={"visibility": "public"}
+    ).status_code == 200
+    assert bob.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"], "preview": True}
+    ).status_code == 404
+    assert bob.get("/api/banks?scope=available").get_json()["items"] == []
+
+
+def test_new_user_preferences_defaults(app, make_user):
+    make_user("alice")
+    alice = login_as(app, "alice")
+    me = alice.get("/api/auth/me").get_json()["user"]
+    assert me["show_error_hints"] is True
+    assert me["allow_answer_revision"] is True

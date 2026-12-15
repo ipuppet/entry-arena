@@ -42,6 +42,11 @@ export const useAuthStore = defineStore('auth', {
       this.setUser(data.user)
       return data.user
     },
+    async updateProfile(payload) {
+      const { data } = await api.patch('/auth/profile', payload)
+      this.setUser(data.user)
+      return data.user
+    },
     async logout() {
       try {
         await api.post('/auth/logout', null, { silent: true })

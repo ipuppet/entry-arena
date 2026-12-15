@@ -112,7 +112,7 @@ onMounted(load)
       <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="banks.length === 0" class="empty">
         暂无可用的公开题库。<br />
-        你可以在「我的题库」中创建并提交审核，通过后全体用户可用。
+        你可以在「我的题库」中创建并练习自己的题库；设为公开并提交审核通过后，全体用户可用。
       </div>
       <div v-else class="bank-grid">
         <div v-for="bank in banks" :key="bank.uuid" class="bank-card">

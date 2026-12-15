@@ -25,7 +25,9 @@ class QuestionBank(db.Model):
     columns = db.Column(db.JSON, nullable=False)
     owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
     status = db.Column(db.String(16), nullable=False, default="draft")
-    visibility = db.Column(db.String(16), nullable=False, default="public")
+    visibility = db.Column(
+        db.String(16), nullable=False, default="private", server_default="private"
+    )
     # Admin-designated "套题": approved public banks that may be chosen when
     # creating a competition.
     is_competition_set = db.Column(db.Boolean, nullable=False, default=False)

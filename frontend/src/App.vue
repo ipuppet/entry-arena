@@ -120,11 +120,10 @@ async function handleLogout() {
           </template>
         </nav>
         <div class="user-menu">
-          <span class="user-meta">
+          <RouterLink class="user-meta user-profile-link" to="/profile" title="编辑个人资料">
             {{ auth.user?.nickname }}
             <small v-if="auth.isAdmin" class="role-badge">管理员</small>
-          </span>
-          <RouterLink class="btn btn-ghost btn-sm" to="/profile">个人资料</RouterLink>
+          </RouterLink>
           <button class="btn btn-ghost btn-sm" type="button" @click="openPrefsModal">偏好设置</button>
           <button class="btn btn-ghost btn-sm" type="button" @click="openPasswordModal">修改密码</button>
           <button class="btn btn-ghost btn-sm" type="button" @click="handleLogout">退出</button>
@@ -202,7 +201,7 @@ async function handleLogout() {
             <button class="btn btn-primary" type="submit" :disabled="pwSaving">
               <span v-if="pwSaving" class="spinner"></span>保存新密码
             </button>
-            <button class="btn" type="button" :disabled="pwSaving" @click="closePasswordModal">取消</button>
+            <button class="btn btn-ghost" type="button" :disabled="pwSaving" @click="closePasswordModal">取消</button>
           </div>
         </form>
       </div>
@@ -238,7 +237,7 @@ async function handleLogout() {
             <button class="btn btn-primary" type="submit" :disabled="prefsSaving">
               <span v-if="prefsSaving" class="spinner"></span>保存偏好
             </button>
-            <button class="btn" type="button" :disabled="prefsSaving" @click="closePrefsModal">取消</button>
+            <button class="btn btn-ghost" type="button" :disabled="prefsSaving" @click="closePrefsModal">取消</button>
           </div>
         </form>
       </div>
@@ -247,6 +246,18 @@ async function handleLogout() {
 </template>
 
 <style scoped>
+.user-profile-link {
+  border-radius: 6px;
+  padding: 3px 6px;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.user-profile-link:hover {
+  color: var(--text);
+  background: var(--surface-2);
+  text-decoration: none;
+}
+
 .pref-option {
   display: flex;
   align-items: flex-start;

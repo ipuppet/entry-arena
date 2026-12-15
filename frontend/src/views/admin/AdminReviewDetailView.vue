@@ -67,7 +67,7 @@ onMounted(load)
         <p>请仔细核对题目内容；提交审核期间创建者无法修改题目。</p>
       </div>
       <div class="actions">
-        <RouterLink class="btn" to="/admin/reviews">返回审核列表</RouterLink>
+        <RouterLink class="btn btn-ghost" to="/admin/reviews">返回审核列表</RouterLink>
       </div>
     </div>
 

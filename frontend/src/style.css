@@ -265,7 +265,15 @@ p {
 
 .btn-ghost:hover {
   background: var(--surface-2);
+  border-color: var(--border);
   color: var(--text);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .btn-sm {

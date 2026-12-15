@@ -491,7 +491,7 @@ watch(
           >
             <span v-if="startingAgain" class="spinner"></span>再练一次
           </button>
-          <RouterLink v-if="!result.competition" class="btn btn-lg" to="/">返回题库</RouterLink>
+          <RouterLink v-if="!result.competition" class="btn btn-ghost btn-lg" to="/">返回题库</RouterLink>
           <RouterLink class="btn btn-ghost btn-lg" to="/history">查看历史</RouterLink>
         </div>
       </div>

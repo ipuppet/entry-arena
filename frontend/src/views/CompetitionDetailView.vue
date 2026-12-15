@@ -347,7 +347,7 @@ onBeforeUnmount(stopRealtime)
           </p>
         </div>
         <div class="actions">
-          <RouterLink class="btn" to="/competitions">返回列表</RouterLink>
+          <RouterLink class="btn btn-ghost" to="/competitions">返回列表</RouterLink>
           <RouterLink v-if="canEdit" class="btn" :to="{ name: 'competition-edit', params: { uuid: comp.uuid } }">
             编辑比赛
           </RouterLink>

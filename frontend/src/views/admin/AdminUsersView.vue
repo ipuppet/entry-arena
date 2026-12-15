@@ -263,7 +263,7 @@ onMounted(load)
             <button class="btn btn-primary" type="submit" :disabled="resetSaving">
               <span v-if="resetSaving" class="spinner"></span>确认重置
             </button>
-            <button class="btn" type="button" :disabled="resetSaving" @click="closeResetPassword">取消</button>
+            <button class="btn btn-ghost" type="button" :disabled="resetSaving" @click="closeResetPassword">取消</button>
           </div>
         </form>
       </div>

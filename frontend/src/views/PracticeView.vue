@@ -312,6 +312,10 @@ onMounted(async () => {
     now.value = Date.now()
   }, 250)
   await loadSession(route.params.sessionUuid)
+  if (result.value) {
+    await nextTick()
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
   stopRouteWatch = watch(
     () => route.params.sessionUuid,
     (uuid) => {
@@ -324,6 +328,15 @@ onBeforeUnmount(() => {
   if (timerId) window.clearInterval(timerId)
   if (stopRouteWatch) stopRouteWatch()
 })
+
+watch(
+  () => result.value?.uuid,
+  async (uuid) => {
+    if (!uuid) return
+    await nextTick()
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+)
 
 watch(
   () => practice.currentSeq,

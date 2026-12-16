@@ -137,22 +137,8 @@ def update_user(uuid: str):
     if user is None:
         raise ApiError("USER_NOT_FOUND", "用户不存在", 404)
     data = json_body()
-    clear_limits = data.get("clear_rate_limits", False)
-    if not isinstance(clear_limits, bool):
-        raise ApiError("VALIDATION_ERROR", "clear_rate_limits 必须是布尔值", 400)
-    if "role" not in data and "is_active" not in data and not clear_limits:
-        raise ApiError("VALIDATION_ERROR", "没有可修改的字段", 400)
     if "role" not in data and "is_active" not in data:
-        cleared = _clear_user_rate_limits(user)
-        audit_service.record(
-            current_user,
-            "user.clear_limits",
-            "user",
-            user.uuid,
-            {"username": user.username, "cleared": cleared},
-        )
-        db.session.commit()
-        return jsonify({"user": user.to_dict(), "cleared": cleared})
+        raise ApiError("VALIDATION_ERROR", "没有可修改的字段", 400)
 
     new_role = data.get("role", user.role)
     if new_role not in ("user", "admin"):
@@ -199,17 +185,7 @@ def update_user(uuid: str):
     db.session.commit()
     if old_active and not new_active:
         revoke_user_sockets(user.id)
-    cleared = _clear_user_rate_limits(user) if clear_limits else 0
-    if clear_limits:
-        audit_service.record(
-            current_user,
-            "user.clear_limits",
-            "user",
-            user.uuid,
-            {"username": user.username, "cleared": cleared},
-        )
-        db.session.commit()
-    return jsonify({"user": user.to_dict(), "cleared": cleared})
+    return jsonify({"user": user.to_dict()})
 
 
 def _clear_user_rate_limits(user: User) -> int:
@@ -245,8 +221,6 @@ def _clear_user_rate_limits(user: User) -> int:
 
 
 @bp.post("/users/<uuid>/clear-limits")
-@bp.post("/users/<uuid>/reset-limits")
-@bp.post("/users/<uuid>/clear-rate-limit")
 @login_required
 @admin_required
 @_admin_user_serialized

@@ -1,6 +1,6 @@
 # API 文档（`/api`）
 
-所有接口返回 JSON（`Content-Type: application/json; charset=utf-8`），认证通过 **HttpOnly Session Cookie** 完成（默认 `SameSite=Lax`，可用 `SESSION_COOKIE_SAMESITE` 配置；跨站部署需 HTTPS 并设置 `SameSite=None` + `Secure`）。开发期由 Vite 将 `/api` 与 WebSocket 代理到 Flask；生产环境前端独立构建（`VITE_API_BASE_URL`），Flask 只提供 `/api` 与比赛 WebSocket，不托管前端静态文件。跨源部署时，后端通过 `FRONTEND_ORIGINS`（兼容别名 `CSRF_TRUSTED_ORIGINS`）配置受信前端来源；只有同源或受信来源会收到精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`。
+所有接口返回 JSON（`Content-Type: application/json; charset=utf-8`），认证通过 **HttpOnly Session Cookie** 完成（默认 `SameSite=Lax`，可用 `SESSION_COOKIE_SAMESITE` 配置；跨站部署需 HTTPS 并设置 `SameSite=None` + `Secure`）。开发期由 Vite 将 `/api` 与 WebSocket 代理到 Flask；生产环境前端独立构建（`VITE_API_BASE_URL`），Flask 只提供 `/api` 与比赛 WebSocket，不托管前端静态文件。跨源部署时，后端通过 `FRONTEND_ORIGINS` 配置受信前端来源；只有同源或受信来源会收到精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`。
 
 所有响应附带安全头：`Content-Security-Policy`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`；HTTPS 部署时附带 HSTS。修改类 `/api` 请求（POST/PUT/PATCH/DELETE）若带有 `Origin` 头，必须与请求 Host 或 `FRONTEND_ORIGINS` 匹配，否则 `403 CSRF_ORIGIN`；`Origin: null` 一律拒绝。WebSocket 握手必须携带允许的 `Origin`，且已登录。限流返回 `429 RATE_LIMITED` 并带 `Retry-After` 秒数。
 
@@ -58,7 +58,7 @@
 
 需登录。返回 `{ "user": { "uuid", "username", "nickname", "branch", "role", "is_active", "show_error_hints", "allow_answer_revision", "created_at" } }`；未登录返回 `401 UNAUTHORIZED`。`show_error_hints` 是用户的错误单元格提示偏好，默认 `true`；`allow_answer_revision` 控制普通练习中是否允许退回修改已提交的题目，默认 `true`。
 
-### PATCH `/api/auth/profile`（别名 PATCH `/api/auth/me`）
+### PATCH `/api/auth/profile`
 
 需登录，用于在「个人中心」修改当前用户资料。请求 `{ "nickname": "新昵称", "branch": "新支行" }`（至少提供一个可修改字段）；`nickname` 1–32 字，`branch` 1–64 字，非法返回 `400 VALIDATION_ERROR`。用户名暂不可修改：请求中带有不同的 `username` 返回 `400 USERNAME_IMMUTABLE` 且不修改任何字段，带原用户名则忽略。成功返回 `200 { "user": {...} }`。
 
@@ -195,6 +195,8 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
     "weighted_speed_cpm": 0.0, "speed_factor": 0.0, "accuracy_factor": 0.0,
     "threshold_met": true, "min_speed_cpm": null, "min_accuracy": null,
     "duration_ms": 0, "status": "in_progress", "competition": null,
+    "timing_started_at": null, "server_elapsed_ms": null,
+    "checkpoint_seq": 0, "checkpoint_hash": "",
     "show_error_hints": true, "allow_answer_revision": false,
     "started_at": "…", "finished_at": null, "created_at": "…"
   },
@@ -205,25 +207,64 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 - **预览**：请求 `{ "bank_uuid": "…", "preview": true, "column_keys": [...]? }`。创建者（或管理员）可预览任意状态题库，其他用户可预览所有公开且已通过的题库；返回 `{ "preview": true, "bank": {...}, "columns": [...], "questions": [...] }`，**不创建 session、不计分、不入库**。预览同样支持按列筛选、默认全选。
 
+### POST `/api/practice/sessions/{uuid}/shown`
+
+仅会话本人，题目已加载并可见时由前端确认。首次成功确认时服务端把当前收包时间写入 `timing_started_at`，开始官方计时；同一会话重复调用是幂等的，不会重置起点。未开始或已结束/失效的会话返回 `409`；已结束会话为 `SESSION_FINISHED`。比赛还需所属比赛仍为 `running` 且参赛记录仍为 `in_progress`。成功返回 `200 { "session": { ... } }`，其中包含 `timing_started_at`、`server_elapsed_ms`、`checkpoint_seq`、`checkpoint_hash`。
+
+### POST `/api/practice/sessions/{uuid}/checkpoints`
+
+仅会话本人，用于分段确认当前作答进度，须在 `shown` 之后调用。请求：
+
+```json
+{
+  "seq": 1,
+  "prev_hash": "",
+  "snapshot": {
+    "entries": [
+      { "seq": 1, "inputs": ["张三", "1250.50"], "elapsed_ms": 1500 }
+    ],
+    "draft": { "seq": 2, "inputs": ["李四", ""] }
+  }
+}
+```
+
+- `seq` 为正整数，首次为 1；`prev_hash` 为上一个已确认分段的 `hash`（首次为空串）。新分段必须严格等于当前 `checkpoint_seq + 1` 且 `prev_hash` 等于当前 `checkpoint_hash`，否则 `409 CHECKPOINT_OUT_OF_ORDER`。
+- `snapshot.entries` 为已完成行（可省略尚未完成的行），每项 `seq` 必须在本次题目中且不重复；`inputs` 必须与所选列数等长（`400 VALIDATION_ERROR` / `INVALID_SEQ` / `DUPLICATE_SEQ`）；`elapsed_ms` 可空或 0–24h 整数，仅作展示。`draft` 为当前正在输入的行（`seq` 与等长 `inputs`）或 `null`。
+- 服务端按 `seq` 排序及固定字段顺序规范化快照，计算 SHA-256 链式摘要，并记录收到的服务端时间、字符数与已完成行数；不保存草稿输入明文。若重复发送当前链头 `seq` 且规范化内容一致，返回原回执且不新增记录；同一 `seq` 内容不一致返回 `409 CHECKPOINT_CONFLICT`。已结束/失效或尚未开始计时的会话分别返回 `409 SESSION_FINISHED` / `TIMING_NOT_STARTED`。
+- 成功返回 `200 { "ack": { "seq", "hash", "received_at", "char_count", "row_count", "server_elapsed_ms" } }`。幂等重试保持 `seq/hash/received_at/char_count/row_count` 不变，`server_elapsed_ms` 为本次响应对应的当前服务器用时。
+
 ### POST `/api/practice/sessions/{uuid}/finish`
 
-仅本人可提交（管理员也不能代交，`403 FORBIDDEN`）。仅 `in_progress` 可提交一次，重复提交 `409 SESSION_FINISHED`。比赛 session 还要求所属比赛仍为 `running`（否则 `409 COMPETITION_FINISHED`）且对应的参赛记录仍为 `in_progress`（否则 `409 SESSION_NOT_ACTIVE`）；创建者结束比赛时，所有进行中的比赛 session 立即置为 `abandoned`，之后提交被拒绝。
+仅本人可提交（管理员也不能代交，`403 FORBIDDEN`）。须先 `shown`，否则 `409 TIMING_NOT_STARTED`。被接受的提交是幂等的：同一会话再次调用时直接返回已记录的完成结果，不重新计分、不修改答案、不追加分段；非 `in_progress`（已放弃/失效）返回 `409 SESSION_FINISHED`。比赛 session 还要求所属比赛仍为 `running`（否则 `409 COMPETITION_FINISHED`）且对应的参赛记录仍为 `in_progress`（否则 `SESSION_NOT_ACTIVE`）；创建者结束比赛时，所有进行中的比赛 session 立即置为 `abandoned`，之后提交被拒绝。
 
 ```json
 {
   "answers": [
     { "seq": 1, "inputs": ["张三", "1250.50"], "elapsed_ms": 1500 },
     { "seq": 2, "inputs": ["李四", "0.99"], "elapsed_ms": 900 }
-  ]
+  ],
+  "checkpoint": {
+    "seq": 3,
+    "prev_hash": "上一个分段确认返回的hash",
+    "snapshot": {
+      "entries": [
+        { "seq": 1, "inputs": ["张三", "1250.50"], "elapsed_ms": 1500 },
+        { "seq": 2, "inputs": ["李四", "0.99"], "elapsed_ms": 900 }
+      ],
+      "draft": null
+    }
+  }
 }
 ```
 
 - `seq` 不能重复（`400 DUPLICATE_SEQ`）、必须在本次题目中（`400 INVALID_SEQ`）。
 - 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配（留空）处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格判错；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记对错，`fields_scored` 标记该格是否在计分范围内；不存在整行 `is_correct`，也不存在逐格得分。正确率按单元格计算，得分是整次作答的综合分（见下）。
-- `elapsed_ms` 可空或 0–24h 整数，仅作展示，超过服务端测得总用时会被截断；请求中的 `duration_ms` 被忽略（旧客户端仍可发送，不参与计分）。
-- 计时：`duration_ms = now - session.started_at`（服务端 UTC 时间），因此客户端无法通过提交较小的时长来放大速度。
+- `elapsed_ms` 可空或 0–24h 整数，仅作展示，超过服务端测得总用时会被截断。
+- `completed_elapsed_ms` 与 `duration_ms` 已从协议移除；请求携带任一字段返回 `400 LEGACY_TIMING_FIELD`（已成功结束会话的幂等重试除外）。
+- 计时：`timing_started_at` 为首次 `shown` 的服务端收包时间；`duration_ms = max(0, now - timing_started_at)`，其中 `now` 是服务端接受首次 `finish` 的收包时间。客户端时钟与上报用时都不参与正式计时；分段 `server_elapsed_ms` 可用于前端显示校准。
+- `checkpoint` 是终结确认分段，必须推进当前链（`seq = checkpoint_seq + 1`、`prev_hash = checkpoint_hash`），`draft` 必须为 `null`，且 `entries` 的行集合与每行 `inputs` 必须与 `answers` 完全一致；序号/前置哈希不符返回 `409 CHECKPOINT_OUT_OF_ORDER`，草稿非空返回 `400 VALIDATION_ERROR`，内容不一致返回 `409 CHECKPOINT_MISMATCH`。校验通过后答案与终结分段在同一事务提交，任一失败不改变答案或链头。
 - 计分（综合评分，满分 100）：`score = raw_score = round(100 × speed_factor × accuracy_factor, 1)`（`backend/app/services/scoring.py`）。**不再按题计分、不再逐格加减分**：`fields_correct` 只保留对错，响应不再包含 `field_points` / `earned_points`。
-- **准确率与准确系数**：`answered_count` 为最后一个非空白输入所在格之前的计分格数（含错误/留空格，兼容字段名，UI 显示为「计分项」）；`correct_count` 为其中正确格数，`wrong_count = answered_count - correct_count`，`accuracy = round(correct_count / answered_count, 4)`（没有计分格时为 0）。`accuracy_factor` 按正确率分档线性插值：≤0.50 → 0，0.60 → 0.06，0.70 → 0.22，0.80 → 0.45，0.90 → 0.70，0.95 → 0.85，0.98 → 0.95，1.00 → 1.00。未提交整行按空白参与范围计算，但在没有后续输入时整行都属于未完成（`fields_scored=false`），不计入正确率。
+- **准确率与准确系数**：`answered_count` 为最后一个非空白输入所在格之前的计分格数（含错误/留空格，UI 显示为「计分项」）；`correct_count` 为其中正确格数，`wrong_count = answered_count - correct_count`，`accuracy = round(correct_count / answered_count, 4)`（没有计分格时为 0）。`accuracy_factor` 按正确率分档线性插值：≤0.50 → 0，0.60 → 0.06，0.70 → 0.22，0.80 → 0.45，0.90 → 0.70，0.95 → 0.85，0.98 → 0.95，1.00 → 1.00。未提交整行按空白参与范围计算，但在没有后续输入时整行都属于未完成（`fields_scored=false`），不计入正确率。
 - **速度与速度系数**：`speed_cpm = round(total_chars × 60000 / duration_ms)`，`total_chars` 是所选列输入去掉所有空白后的 Unicode 字符数，每格最多计目标非空白字符数（`min(输入字符数, 目标字符数)`）。`weighted_units` 是各格输入按字符难度加权的单位之和（数字与标点 6、小写字母 7、大写字母与符号 9、汉字等其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位；`weighted_speed_cpm = round(weighted_units × 60000 / duration_ms, 1)`；`speed_factor = round(1 − e^(−weighted_speed_cpm/800), 4)`。`duration_ms<=0` 时两种速度均为 0、`speed_factor=0`。
 
 - **比赛阈值**：仅比赛 session 应用。`speed_cpm >= min_speed_cpm` 且 `accuracy >= min_accuracy` 时 `threshold_met=true`、`score=raw_score`；否则 `threshold_met=false`、`score=0`，`raw_score` 保留（综合分公式算出的 0–100 原始分，不会为负）。阈值比较的是未加权的 `speed_cpm` 与 `accuracy`。普通练习 `threshold_met` 恒为 `true`、`score=raw_score`。
@@ -241,7 +282,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### GET `/api/practice/sessions/{uuid}`
 
-本人或管理员。响应 `{ "session": { ..., "user": {...}, "answers": [...] } }`。不存在或无权查看统一 `404`（管理员可查看任意用户，用于比赛成绩明细）。
+本人或管理员。响应 `{ "session": { ..., "user": {...}, "answers": [...] }, "checkpoints": [ { "seq", "received_at", "content_hash", "char_count", "row_count" } ] }`，分段按 `seq` 升序。不存在或无权查看统一 `404`（管理员可查看任意用户，用于比赛成绩明细）。进行中的会话还返回 `server_elapsed_ms`（未 `shown` 时为 `null`）、`checkpoint_seq` 与 `checkpoint_hash`。
 
 ### GET `/api/practice/stats/me?recent=5`
 
@@ -282,7 +323,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 }
 ```
 
-> 注意：`min_accuracy` 是 0–1 的小数（`0.5` 表示 50%），前端以百分比输入后转换为小数提交。`visibility=public` 的比赛显示在列表且可直接加入；`visibility=private` 的比赛不在未参加者的列表中显示，但创建者、管理员及已加入的参赛者仍可见。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`；私有比赛加入必须提交邀请码，公开比赛也可直接加入或凭邀请码加入。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。
+> 注意：`min_accuracy` 是 0–1 的小数（`0.5` 表示 50%），前端以百分比输入后转换为小数提交。`visibility=public` 的比赛显示在列表且可直接加入；`visibility=private` 的比赛不在未参加者的列表中显示，但创建者、管理员及已加入的参赛者仍可见。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`；公开比赛只能直接加入，私有比赛必须提交邀请码加入。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。
 
 `my_participant`（未加入为 `null`）：
 
@@ -348,7 +389,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/competitions/join`
 
-需登录，请求 `{ "code": "2GUA2KA7" }`（大小写不敏感）。公开与私有比赛均可凭邀请码加入。邀请码无效或草稿不可见 `404 COMPETITION_NOT_FOUND`；非 `open` 状态 `409 COMPETITION_NOT_OPEN`。成功返回 `{ "competition": {...} }` 且当前用户成为参赛者（加入后不重复报名）。同一 IP 每 15 分钟最多 30 次邀请码尝试（`JOIN_CODE_FAILURE_LIMIT` / `JOIN_CODE_FAILURE_WINDOW_SECONDS` 可配置），失败尝试计入，成功加入会释放本次尝试，超出 `429 RATE_LIMITED` 并带 `Retry-After`。
+需登录，请求 `{ "code": "2GUA2KA7" }`（大小写不敏感）。仅私有比赛可凭邀请码加入；公开比赛应使用下方的直接加入接口（传入公开比赛邀请码返回 `400 VALIDATION_ERROR`）。邀请码无效或草稿不可见 `404 COMPETITION_NOT_FOUND`；非 `open` 状态 `409 COMPETITION_NOT_OPEN`。成功返回 `{ "competition": {...} }` 且当前用户成为参赛者（加入后不重复报名）。同一 IP 每 15 分钟最多 30 次邀请码尝试（`JOIN_CODE_FAILURE_LIMIT` / `JOIN_CODE_FAILURE_WINDOW_SECONDS` 可配置），失败尝试计入，成功加入会释放本次尝试，超出 `429 RATE_LIMITED` 并带 `Retry-After`。
 
 ### POST `/api/competitions/{uuid}/join`
 
@@ -427,7 +468,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/admin/users/{uuid}/clear-limits`
 
-管理员清除指定用户的受控状态记录（当前为进程内限流状态）：登录失败（`login:<ip>:<username>` 及其 IP 维度 `login-ip:<ip>`）、修改密码失败（`change-password:<user id>`）、邀请码尝试（`join-code:<ip>:<user id>`）。成功返回 `200 { "ok": true, "cleared": N }`，并写入 `user.clear_limits` 管理日志。别名：`/reset-limits`、`/clear-rate-limit`，以及 `PATCH /api/admin/users/{uuid}` 携带 `{ "clear_rate_limits": true }`；账号被禁用（`is_active=false`）等持久状态不由此接口修改。
+管理员清除指定用户的受控状态记录（当前为进程内限流状态）：登录失败（`login:<ip>:<username>` 及其 IP 维度 `login-ip:<ip>`）、修改密码失败（`change-password:<user id>`）、邀请码尝试（`join-code:<ip>:<user id>`）。成功返回 `200 { "ok": true, "cleared": N }`，并写入 `user.clear_limits` 管理日志；账号被禁用（`is_active=false`）等持久状态不由此接口修改。
 
 ### GET `/api/admin/audit-logs?action=&target_type=&page=&page_size=`
 
@@ -446,6 +487,6 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 - 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用可重入锁，并在锁内刷新数据库状态，关闭并发状态转换与删除竞态窗口；普通练习创建/完成/取消用练习锁（锁顺序：比赛→练习），题库写操作用题库锁，管理员用户/最后管理员校验用管理员用户锁，配额检查与创建在同一把锁内；这些锁均为单进程线程锁，部署固定单 worker。
 - 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 按 `user_id` 撤回 WebSocket，快照复核版本；WS 每用户最多 4 个、全局最多 32 个（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限关闭码 4429。
 - 反向代理：`TRUSTED_PROXY_HOPS` 默认 0（不信任 `X-Forwarded-*`）；仅在可信 Nginx 等代理后用该变量设置层数，Werkzeug `ProxyFix` 会重写请求的 remote_addr/scheme/host，使限流与审计使用真实客户端 IP。限流器的预留/释放是原子操作并定期清理过期键。用户名统一转小写（大小写不敏感）。Origin 校验比较完整 `scheme://host[:port]` 而不是只比较 netloc。
-- `duration_ms` 由服务端按 `started_at` 计算；提交输入不限长度，错误/超长格按严格相等判错，速度字符/权重每格最多按目标值封顶；比赛与练习正确率统一使用计分格数（正确+错误/留空）作分母。
+- `duration_ms` 以首次 `shown` 的服务端收包时间为起点、首次被接受的 `finish` 服务端收包时间为终点；分段确认使用链式摘要和服务端收包时间线；提交输入不限长度，错误/超长格按严格相等判错，速度字符/权重每格最多按目标值封顶；比赛与练习正确率统一使用计分格数（正确+错误/留空）作分母。
 - 普通练习未完成会话可通过取消接口删除，取消不计入历史与统计；比赛答题不能取消，但可退出后继续。
 - 每个用户最多 10 个未完成练习（超时普通练习自动置为 `abandoned` 释放额度）、最多 5000 条练习记录（`MAX_ACTIVE_SESSIONS` / `MAX_SESSIONS_PER_USER` / `STALE_SESSION_HOURS` 可配置）。

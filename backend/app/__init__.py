@@ -210,10 +210,7 @@ def _origin_allowed(app: Flask, origin: str, host_url: str) -> bool:
     normalized_origin = origin.rstrip("/").lower()
     trusted = {
         str(item).rstrip("/").lower()
-        for item in (
-            list(app.config.get("FRONTEND_ORIGINS") or [])
-            + list(app.config.get("CSRF_TRUSTED_ORIGINS") or [])
-        )
+        for item in (app.config.get("FRONTEND_ORIGINS") or [])
     }
     return (
         normalized_origin in trusted

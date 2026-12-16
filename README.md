@@ -9,9 +9,9 @@
 - **认证**：注册、登录、退出、登录后修改密码；用户名不区分大小写；修改/重置密码或禁用账号会立即吊销旧会话和 30 天记住登录 Cookie；管理员可启用/禁用、调整角色、重置用户密码，并可清除用户因登录失败、修改密码、邀请码尝试等被限流的受控状态。登录后可在「个人中心」修改昵称和支行（用户名暂不可修改）、调整偏好设置（错误单元格提示、退回修改）以及修改密码。登录/注册/邀请码/改密尝试有原子滑动窗口限流；支持 `TRUSTED_PROXY_HOPS` 适配可信反向代理。右上角消息弹窗支持手动关闭。
 - **题库**：题库页展示所有公开题库和当前用户创建的题库；任何用户可创建题库（默认私有），自定义 1–12 列表头与每列内容，题库至少 1 道题；保存后无需审核即可由创建者本人练习，未审核题库仅创建者本人可练习；草稿或已驳回时可编辑；公开题库或设为比赛套题需单独提交审核，可见性可由创建者切换；提交审核、撤回、删除（历史保留）。新建题库时列编辑区为空，由创建者自行添加表头。
 - **审核**：管理员审核待处理题库，可通过或填写原因驳回；可将已通过且公开的题库指定为比赛套题。关键管理操作记入管理日志（管理页面「日志」可查）。
-- **练习**：从已通过题库开始，开始前勾选本次使用的列（默认全选、至少 1 列）；按顺序逐列、逐行录入，每个单元格独立判对（严格相等，保留前导零、内部空格与大小写）。普通练习一次使用同一题库。中途可退出保留进度，之后从首页「最近练习」或历史页继续；取消练习会删除本次未完成会话，不保存任何记录。
+- **练习**：从已通过题库开始，开始前勾选本次使用的列（默认全选、至少 1 列）；按顺序逐列、逐行录入，每个单元格独立判对（严格相等，保留前导零、内部空格与大小写）。普通练习一次使用同一题库。题目显示后前端发送 `shown` 确认，服务端以首次收到 `shown` 的时刻起算；答题中自动提交带前后哈希链的分段确认（含已完成行与当前草稿），服务端返回收包回执与当前服务器用时供前端校准显示。最后一格提交时自动结束并提交终结分段，正式用时为服务端从首次 `shown` 到首次收到 `finish` 的收包时长；客户端上报的用时字段不被接受，答案与已确认进度由终结分段原子写入。提交失败时可幂等重试，中途退出保留进度并可继续；取消练习会删除本次未完成会话，不保存任何记录。
 - **历史与统计**：保存本次所选列、目标值和输入内容快照；每个单元格独立判定对错（严格相等），不再逐题/逐格加减分，而是整次作答按速度与正确率综合评分（满分 100）：`score = 100 × speed_factor × accuracy_factor`。速度系数取加权录入速度（数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7 加权单位，空白不计）的饱和曲线 `1 − e^(−加权速度/800)`；准确系数由正确率（正确项 ÷ 计分项）分档折算（≤50% 为 0，60%→0.06，70%→0.22，80%→0.45，90%→0.70，95%→0.85，98%→0.95，100%→1.00，中间线性插值）。计分项到最后一个非空输入所在项为止，之后的未完成格不计入正确率；超长输入按每格目标字符数/权重封顶，不能刷速度。`speed_cpm` 仍为未加权的非空白字符/分钟。首页最近练习会优先显示进行中的会话，可直接继续。
-- **比赛**：创建者选择管理员指定的套题及比赛使用列（默认全选），设置公开或私有、最低录入速度和最低正确率，以及错误单元格提示策略、退回修改策略（均为跟随参赛者个人偏好、强制允许或强制不允许，后两者覆盖个人设置）；低于任一阈值本次得分为 0，并保留原始分。公开比赛显示在列表中可直接加入，无需邀请码；私有比赛不显示在未参加者的列表中（已参加的仍可见），需凭邀请码加入。流程为发布 → 加入 → 开始 → 每人一次答题 → 结束并查看排行榜。比赛答题中途也可退出后继续，但比赛答题不能取消。比赛与普通练习使用同一套综合评分与正确率算法（`score = 100 × speed_factor × accuracy_factor`，不再逐项加减分；最后一个非空输入之后未完成项不计入正确率）；用时由服务端按开始答题时间计算，前端提交的 `duration_ms` 不再参与计分。比赛详情、报名和结束后的排行榜通过 WebSocket 实时刷新。
+- **比赛**：创建者选择管理员指定的套题及比赛使用列（默认全选），设置公开或私有、最低录入速度和最低正确率，以及错误单元格提示策略、退回修改策略（均为跟随参赛者个人偏好、强制允许或强制不允许，后两者覆盖个人设置）；低于任一阈值本次得分为 0，并保留原始分。公开比赛显示在列表中可直接加入，无需邀请码；私有比赛不显示在未参加者的列表中（已参加的仍可见），需凭邀请码加入。流程为发布 → 加入 → 开始 → 每人一次答题 → 结束并查看排行榜。比赛答题使用同一套 `shown` 服务端收包计时、分段确认与终结提交协议；中途可退出后继续，但不能取消。比赛与普通练习使用同一套综合评分与正确率算法（`score = 100 × speed_factor × accuracy_factor`，不再逐项加减分；最后一个非空输入之后未完成项不计入正确率）。比赛详情、报名和结束后的排行榜通过 WebSocket 实时刷新。
 
 ## 技术栈
 
@@ -108,7 +108,7 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 # 把 dist/ 交给 Nginx、对象存储/CDN 等静态站点托管；history 路由回退到 index.html
 ```
 
-- 前端与后端不同源时，后端用 `FRONTEND_ORIGINS` 列出前端完整来源（逗号分隔）；该配置同时控制 CORS（含凭证）、修改类请求 Origin 校验和 WebSocket 握手校验。`CSRF_TRUSTED_ORIGINS` 仍作为兼容别名。
+- 前端与后端不同源时，后端用 `FRONTEND_ORIGINS` 列出前端完整来源（逗号分隔）；该配置同时控制 CORS（含凭证）、修改类请求 Origin 校验和 WebSocket 握手校验。
 - 跨站部署（例如 `app.example.com` → `api.example.com` 且属于不同站点）需要 HTTPS，并设置 `SESSION_COOKIE_SAMESITE=None`、`SESSION_COOKIE_SECURE=true`，否则浏览器不会携带 Session Cookie；同站不同端口/子域可保持默认 `Lax`。
 - 若通过 Nginx 把前端的 `/api` 反向代理到后端（同源部署），构建时保持 `VITE_API_BASE_URL=/api`，并确保代理配置了 WebSocket `Upgrade`/`Connection` 头。Nginx 与前端托管需自行配置 CSP，至少允许连接 API 的 HTTPS/WSS 来源（例如 `connect-src 'self' https://api.example.com wss://api.example.com`）；Flask 响应上的 CSP 只作用于 API 响应，不会保护独立部署的前端页面。
 - 后端 WebSocket 通知、限流、线程锁都在进程内，`scripts/start.sh` 固定 **1 个 worker + 多线程**（`THREADS`，默认 64）；每个打开的 WebSocket 占用一个线程。默认每个用户最多 4 个、全局最多 32 个 WebSocket（可配置）；多 worker/多实例部署需更换为共享消息总线、限流存储与锁（如 Redis）。
@@ -128,7 +128,6 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 | `REMEMBER_COOKIE_SAMESITE` | 跟随 `SESSION_COOKIE_SAMESITE` | 「记住我」Cookie 的 SameSite |
 | `REMEMBER_COOKIE_SECURE` | 跟随 `SESSION_COOKIE_SECURE` | 「记住我」Cookie 的 Secure 标记，默认 30 天 |
 | `FRONTEND_ORIGINS` | 空 | 独立前端完整来源，逗号分隔；用于 CORS、请求/WS Origin 校验 |
-| `CSRF_TRUSTED_ORIGINS` | 空 | 兼容别名，语义同 `FRONTEND_ORIGINS` |
 | `TRUSTED_PROXY_HOPS` | `0` | 可信反向代理层数；>0 时启用 Werkzeug `ProxyFix` 解析转发头 |
 | `WS_MAX_CONNECTIONS_PER_USER` | `4` | 每个用户最多同时保持的比赛 WebSocket 数量 |
 | `WS_MAX_CONNECTIONS_TOTAL` | `32` | 进程内最多同时保持的比赛 WebSocket 总数 |
@@ -161,7 +160,7 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 
 ```bash
 cd backend
-uv run pytest -q      # 45 passed
+uv run pytest -q      # 48 passed
 ```
 
 测试覆盖认证与限流、密码修改/重置及会话版本吊销、用户名大小写规范化、管理员审计日志与搜索、题库审核与按列练习、历史快照、退出后继续/练习取消/最近记录、任意与超长输入的安全判定、错误提示偏好与比赛覆盖、比赛邀请码/阈值/排行榜、服务端计时、配额与竞态回归、计分纯函数及 CLI 初始化；另覆盖蓝图前缀、无 SPA 托管、CORS 凭证预检、Origin 方案校验、可信代理转发头、WebSocket 连接上限/吊销与真实 WebSocket 推送/鉴权。
@@ -170,7 +169,8 @@ uv run pytest -q      # 45 passed
 
 - 题库状态：`draft → pending → approved`；`pending → rejected → pending`；`pending/approved → draft`；仅 `draft`/`rejected` 可编辑。
 - 题目：`columns` 是有序的 `[{key, header}]`，每道题的 `values` 与列位置对齐；字符串严格相等，保留前导零、空格、大小写。
-- 计分：按单元格独立判定对错（严格相等，不设整行对错），但**不再有逐格/逐题加减分**，整次作答只得到一个 0–100 的综合分：`score = 100 × speed_factor × accuracy_factor`（不会为负，见 `backend/app/services/scoring.py`）。`speed_factor = 1 − e^(−weighted_speed_cpm/800)`：`weighted_speed_cpm = weighted_units × 60000 / duration_ms`，`weighted_units` 是各格输入按字符难度加权后的和（数字与常见标点为 6、小写字母 7、大写字母与符号 9、汉字及其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位，超长输入不能刷速度。`accuracy_factor` 按正确率分档线性插值：≤50% → 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00。`accuracy = correct_count / answered_count`：`answered_count` 是计分格数，从开头算到最后一个非空白输入所在格（含），其后的未完成格 `fields_scored=false`、不计入分母；`wrong_count = answered_count - correct_count`，`total_count` 为全部格数；没有计分格时正确率 0、得分 0。`speed_cpm` 仍为未加权的非空白字符/分钟，`total_chars` 每格按目标非空白字符数封顶；`duration_ms` 由服务端按 `started_at` 计算，`duration_ms<=0` 时速度为 0、得分 0。提交内容不限制长度、不做字符过滤；超长或任意错误输入都可提交，但该格严格比较不相等即判错，超出目标的字符/权重不计入速度。`duration_ms` 客户端字段被忽略。
+- 计时：会话创建本身不计时；首次 `shown` 回执记录服务端收包时间 `timing_started_at`，首次被接受的 `finish` 以服务端收包时间减该起点作为正式 `duration_ms`（网络与服务端处理时间计入收包时长，前端本地倒计时仅用于展示）。分段确认与终结确认按 `seq`/`prev_hash`/内容摘要串联，服务端保存收包时间线、哈希、字符数与行数，不保存草稿明文；客户端上报的 `completed_elapsed_ms` / `duration_ms` 会被拒绝（`400 LEGACY_TIMING_FIELD`）。被接受的 `finish` 可幂等重试，不再重新计分或追加重叠分段。
+- 计分：按单元格独立判定对错（严格相等，不设整行对错），但**不再有逐格/逐题加减分**，整次作答只得到一个 0–100 的综合分：`score = 100 × speed_factor × accuracy_factor`（不会为负，见 `backend/app/services/scoring.py`）。`speed_factor = 1 − e^(−weighted_speed_cpm/800)`：`weighted_speed_cpm = weighted_units × 60000 / duration_ms`，`weighted_units` 是各格输入按字符难度加权后的和（数字与常见标点为 6、小写字母 7、大写字母与符号 9、汉字及其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位，超长输入不能刷速度。`accuracy_factor` 按正确率分档线性插值：≤50% → 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00。`accuracy = correct_count / answered_count`：`answered_count` 是计分格数，从开头算到最后一个非空白输入所在格（含），其后的未完成格 `fields_scored=false`、不计入分母；`wrong_count = answered_count - correct_count`，`total_count` 为全部格数；没有计分格时正确率 0、得分 0。`speed_cpm` 仍为未加权的非空白字符/分钟，`total_chars` 每格按目标非空白字符数封顶；`duration_ms` 为服务端收包计时（`shown` 至 `finish`）。`duration_ms<=0` 时速度为 0、得分 0。提交内容不限制长度、不做字符过滤；超长或任意错误输入都可提交，但该格严格比较不相等即判错，超出目标的字符/权重不计入速度。结束提交要求带与 `answers` 一致的终结分段，全部校验通过后答案和分段才一起入库。
 - 错误提示偏好：每个用户有 `show_error_hints`（默认开启），控制答题过程中是否即时标红错误单元格；比赛另有 `show_error_hints`（`null` 跟随个人、`true`/`false` 强制覆盖个人设置），创建者可在草稿/报名阶段修改，开始后锁定。
 - 退回修改偏好：每个用户有 `allow_answer_revision`（默认开启），控制普通练习中是否可点击已完成题目的任一输入项退回编辑该行，保存后按新输入重新计分；编辑或取消期间，下一行尚未提交的输入草稿会保留并恢复。比赛另有 `allow_answer_revision`（`null` 跟随个人、`true`/`false` 强制覆盖个人设置），创建者可在草稿/报名阶段修改，开始后锁定。关闭时每行提交后不能再修改；服务端仍在结束时接收最终答案列表，限制由前端执行。
 - 比赛：状态 `draft → open → running → finished`；`visibility` 为 `public`（默认）或 `private`。公开比赛显示在列表且可通过 `POST /api/competitions/{uuid}/join` 直接加入；私有比赛不显示在未参加者的列表中（创建者、管理员和已加入者仍可见），须通过 `POST /api/competitions/join` 提交邀请码加入。只有创建者能修改设置、发布、开始、结束；创建者默认只主持、不自动参赛，如需参赛须主动加入；每位参赛者仅一次答题机会。比赛阈值仍作为硬门：`speed_cpm`（未加权字符/分钟）或 `accuracy` 低于阈值时 `threshold_met=false`、`score=0`，`raw_score` 保留综合分公式算出的 0–100 原始分（不会为负）；达到阈值时 `score=raw_score`。详情页通过 `/api/competitions/{uuid}/ws` 接收按当前用户生成的实时快照，不再轮询。

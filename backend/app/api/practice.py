@@ -57,6 +57,23 @@ def finish_session(uuid: str):
     return jsonify({"session": session.to_dict(include_answers=True)})
 
 
+@bp.post("/sessions/<uuid>/shown")
+@login_required
+def shown_session(uuid: str):
+    """Acknowledge that the questions are visible; starts server receipt timing."""
+    session = practice_service.get_session(uuid, current_user)
+    session = practice_service.shown_session(session, current_user)
+    return jsonify({"session": session.to_dict(include_answers=True)})
+
+
+@bp.post("/sessions/<uuid>/checkpoints")
+@login_required
+def save_checkpoint(uuid: str):
+    """Confirm a progress segment and return its receipt/chained hash ack."""
+    session = practice_service.get_session(uuid, current_user)
+    return jsonify(practice_service.save_checkpoint(session, current_user, json_body()))
+
+
 @bp.post("/sessions/<uuid>/cancel")
 @login_required
 def cancel_session(uuid: str):
@@ -78,7 +95,11 @@ def list_sessions():
 def get_session(uuid: str):
     session = practice_service.get_session(uuid, current_user)
     data = session.to_dict(include_answers=True, include_user=True)
-    return jsonify({"session": data})
+    checkpoints = [
+        checkpoint.to_dict()
+        for checkpoint in sorted(session.checkpoints, key=lambda item: item.seq)
+    ]
+    return jsonify({"session": data, "checkpoints": checkpoints})
 
 
 @bp.get("/stats/me")

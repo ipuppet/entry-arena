@@ -14,7 +14,7 @@ from simple_websocket.errors import (
 )
 from werkzeug.serving import make_server
 
-from tests.conftest import create_bank, login_as
+from tests.conftest import create_bank, finish_practice, login_as
 
 
 FRONTEND_ORIGIN = "http://frontend.test"
@@ -172,7 +172,7 @@ def test_competition_websocket_pushes_personalized_updates(app, make_user):
         assert message["competition"]["leaderboard"] == []
 
         # A participant joining is pushed to the creator's open socket.
-        assert bob.post("/api/competitions/join", json={"code": code}).status_code == 200
+        assert bob.post(f"/api/competitions/{uuid}/join").status_code == 200
         message = json.loads(ws.receive(timeout=3))
         assert message["competition"]["participant_count"] == 1
         assert {row["user"]["username"] for row in message["competition"]["leaderboard"]} == {
@@ -191,7 +191,7 @@ def test_competition_websocket_pushes_personalized_updates(app, make_user):
         bob_row = next(r for r in message["competition"]["leaderboard"] if r["user"]["username"] == "bob")
         assert bob_row["status"] == "in_progress"
 
-        response = bob.post(f"/api/practice/sessions/{session_uuid}/finish", json={"answers": []})
+        response = finish_practice(bob, session_uuid, [])
         assert response.status_code == 200, response.get_json()
         message = json.loads(ws.receive(timeout=3))
         bob_row = next(r for r in message["competition"]["leaderboard"] if r["user"]["username"] == "bob")

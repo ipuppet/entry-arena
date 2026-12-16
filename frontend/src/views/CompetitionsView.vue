@@ -98,7 +98,7 @@ onMounted(load)
         <div>
           <strong>通过邀请码加入</strong>
           <div class="muted small">
-            公开比赛可在列表或详情页直接加入，无需邀请码；私有比赛需邀请码。只有「报名中」的比赛可以加入；创建者默认不参赛，如需参赛也须主动加入。
+            这里仅用于加入私有比赛；公开比赛请在列表中直接加入。只有「报名中」的比赛可以加入；创建者默认不参赛，如需参赛也须主动加入。
           </div>
         </div>
         <form class="join-form" @submit.prevent="joinByCode">

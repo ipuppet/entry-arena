@@ -23,6 +23,15 @@ def to_iso(value: datetime | None) -> str | None:
     return value.isoformat(timespec="seconds") + "Z"
 
 
+def to_iso_ms(value: datetime | None) -> str | None:
+    """UTC ISO8601 with millisecond precision (for timing metadata)."""
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.isoformat(timespec="milliseconds") + "Z"
+
+
 class ApiError(Exception):
     """A business / validation error rendered as JSON."""
 

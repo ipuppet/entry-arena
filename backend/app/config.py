@@ -131,10 +131,8 @@ class Config:
     # The frontend is deployed independently.  List its full origin(s) here,
     # comma separated, e.g. "https://trainer.example.com".  These origins are
     # allowed for CORS (credentials included), mutating-request Origin checks
-    # and WebSocket handshakes.  CSRF_TRUSTED_ORIGINS is kept as a backwards
-    # compatible alias.
+    # and WebSocket handshakes.
     FRONTEND_ORIGINS = _env_list("FRONTEND_ORIGINS")
-    CSRF_TRUSTED_ORIGINS = _env_list("CSRF_TRUSTED_ORIGINS")
 
     # Simple-WebSocket protocol heartbeats detect dead competition sockets.
     SOCK_SERVER_OPTIONS = {"ping_interval": 25}

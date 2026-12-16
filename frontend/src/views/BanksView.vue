@@ -8,6 +8,7 @@ import PaginationBar from '../components/PaginationBar.vue'
 import PracticeStartDialog from '../components/PracticeStartDialog.vue'
 import QuestionPreviewTable from '../components/QuestionPreviewTable.vue'
 import { usePagination } from '../composables/usePagination'
+import { confirmAction } from '../utils/confirm'
 
 const auth = useAuthStore()
 const PAGE_SIZE = 10
@@ -45,9 +46,11 @@ async function toggleVisibility(bank) {
   if (busyUuid.value) return
   const next = bank.visibility === 'private' ? 'public' : 'private'
   if (next === 'private') {
-    const tip =
-      '设为私有后，其他用户将无法在题库和练习页面看到它，同时会取消比赛套题标记；若正被已发布或进行中的比赛使用则暂时不能切换。确定继续吗？'
-    if (!window.confirm(tip)) return
+    const confirmed = await confirmAction(
+      '设为私有后，其他用户将无法在题库和练习页面看到它，同时会取消比赛套题标记；若正被已发布或进行中的比赛使用则暂时不能切换。确定继续吗？',
+      { title: '设为私有', confirmText: '设为私有' }
+    )
+    if (!confirmed) return
   }
   busyUuid.value = bank.uuid
   try {
@@ -72,16 +75,22 @@ async function toggleVisibility(bank) {
 
 async function doAction(bank, action, successText) {
   if (busyUuid.value) return
+  if (action === 'withdraw') {
+    const tip =
+      bank.status === 'approved'
+        ? '下架后题库将立即对其他用户不可用，并重新变为草稿。确定下架吗？'
+        : '确定撤回审核并转为草稿吗？'
+    const confirmed = await confirmAction(tip, {
+      title: bank.status === 'approved' ? '下架题库' : '撤回审核',
+      confirmText: '确定',
+    })
+    if (!confirmed) return
+  }
   busyUuid.value = bank.uuid
   try {
     if (action === 'submit') {
       await api.post(`/banks/${bank.uuid}/submit`)
     } else if (action === 'withdraw') {
-      const tip =
-        bank.status === 'approved'
-          ? '下架后题库将立即对其他用户不可用，并重新变为草稿。确定下架吗？'
-          : '确定撤回审核并转为草稿吗？'
-      if (!window.confirm(tip)) return
       await api.post(`/banks/${bank.uuid}/withdraw`)
     }
     notify(successText, 'success')
@@ -95,7 +104,11 @@ async function doAction(bank, action, successText) {
 
 async function removeBank(bank) {
   if (busyUuid.value) return
-  if (!window.confirm(`确定删除题库「${bank.name}」吗？已有练习记录会保留，但题库不可恢复。`)) return
+  const confirmed = await confirmAction(
+    `确定删除题库「${bank.name}」吗？已有练习记录会保留，但题库不可恢复。`,
+    { title: '删除题库', confirmText: '删除', danger: true }
+  )
+  if (!confirmed) return
   busyUuid.value = bank.uuid
   try {
     await api.delete(`/banks/${bank.uuid}`)

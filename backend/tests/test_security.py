@@ -14,7 +14,13 @@ from app.models.practice import PracticeSession
 from app.models.user import User
 from app.utils import utcnow
 
-from tests.conftest import create_bank, login_as, register
+from tests.conftest import (
+    create_bank,
+    finish_practice,
+    login_as,
+    register,
+    show_practice,
+)
 
 
 COLUMNS = [{"header": "姓名"}, {"header": "号码"}]
@@ -44,7 +50,10 @@ def _approved_bank(app, make_user, *, as_set=False):
 def _age_session(app, session_uuid, milliseconds):
     with app.app_context():
         session = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
-        session.started_at = utcnow() - timedelta(milliseconds=milliseconds)
+        aged = utcnow() - timedelta(milliseconds=milliseconds)
+        session.started_at = aged
+        # Test shortcut: age the authoritative timing origin as well as creation.
+        session.timing_started_at = aged
         db.session.commit()
 
 
@@ -62,9 +71,7 @@ def _start_competition(alice, bank, *, min_speed=0, min_accuracy=0.0, start=True
     comp = response.get_json()["competition"]
     assert alice.post(f"/api/competitions/{comp['uuid']}/publish").status_code == 200
     if start:
-        assert alice.post(
-            "/api/competitions/join", json={"code": comp["join_code"]}
-        ).status_code == 200
+        assert alice.post(f"/api/competitions/{comp['uuid']}/join").status_code == 200
         assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
     return comp
 
@@ -256,7 +263,7 @@ def test_bank_quota_and_live_competition_protection(app, make_user):
     ).status_code == 200
 
 
-def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
+def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     alice, _, bank = _approved_bank(app, make_user)
     app.config["MAX_ACTIVE_SESSIONS"] = 1
     app.config["STALE_SESSION_HOURS"] = 1
@@ -278,12 +285,8 @@ def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
 
     third_uuid = third.get_json()["session"]["uuid"]
     _age_session(app, third_uuid, 60000)
-    response = alice.post(
-        f"/api/practice/sessions/{third_uuid}/finish",
-        json={
-            "duration_ms": 1,
-            "answers": [{"seq": 1, "inputs": ["张三", "123"]}],
-        },
+    response = finish_practice(
+        alice, third_uuid, [{"seq": 1, "inputs": ["张三", "123"]}]
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
@@ -300,9 +303,10 @@ def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
     # inflate the speed metric beyond the target length.
     session = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
     _age_session(app, session["session"]["uuid"], 60000)
-    bad = alice.post(
-        f"/api/practice/sessions/{session['session']['uuid']}/finish",
-        json={"answers": [{"seq": 1, "inputs": ["张" * 30, "123"]}]},
+    bad = finish_practice(
+        alice,
+        session["session"]["uuid"],
+        [{"seq": 1, "inputs": ["张" * 30, "123"]}],
     )
     assert bad.status_code == 200, bad.get_json()
     result = bad.get_json()["session"]
@@ -319,6 +323,84 @@ def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
     assert result["total_chars"] == 5
     assert result["speed_cpm"] == 5
     assert result["weighted_speed_cpm"] == 46.0
+
+
+def test_server_receipt_timing_and_legacy_fields_rejected(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user)
+
+    def start():
+        response = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]})
+        assert response.status_code == 201, response.get_json()
+        return response.get_json()["session"]["uuid"]
+
+    # A session cannot be finished (or timed) before the shown acknowledgement.
+    session_uuid = start()
+    before_shown = alice.post(
+        f"/api/practice/sessions/{session_uuid}/finish",
+        json={
+            "answers": [],
+            "checkpoint": {
+                "seq": 1,
+                "prev_hash": "",
+                "snapshot": {"entries": [], "draft": None},
+            },
+        },
+    )
+    assert before_shown.status_code == 409
+    assert before_shown.get_json()["error"]["code"] == "TIMING_NOT_STARTED"
+    shown = show_practice(alice, session_uuid)
+    assert shown["timing_started_at"] is not None
+    assert shown["server_elapsed_ms"] is not None
+    with app.app_context():
+        row = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
+        row.started_at = utcnow() - timedelta(milliseconds=120000)
+        # Official timing starts at shown (30s ago), not session creation.
+        row.timing_started_at = utcnow() - timedelta(milliseconds=30000)
+        db.session.commit()
+    modified_origin = alice.get(
+        f"/api/practice/sessions/{session_uuid}"
+    ).get_json()["session"]["timing_started_at"]
+
+    # Retrying shown is idempotent and never resets the authoritative origin.
+    shown_again = show_practice(alice, session_uuid)
+    assert shown_again["timing_started_at"] == modified_origin
+    assert 29000 <= shown_again["server_elapsed_ms"] <= 31000
+
+    response = finish_practice(
+        alice,
+        session_uuid,
+        [
+            {"seq": 1, "inputs": ["张三", "123"], "elapsed_ms": 99999},
+            {"seq": 2, "inputs": ["李四", "4567"]},
+        ],
+    )
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()["session"]
+    assert 29000 <= result["duration_ms"] <= 31000
+    assert result["speed_cpm"] == 22
+    assert 190 <= result["weighted_speed_cpm"] <= 200
+    assert result["accuracy"] == 1.0
+    # Per-question timing remains informational and cannot exceed the official
+    # server duration.
+    assert result["answers"][0]["elapsed_ms"] == result["duration_ms"]
+
+    # Client-reported timing fields are rejected explicitly and can never
+    # shorten or extend the official duration.
+    for field in ("completed_elapsed_ms", "duration_ms"):
+        session_uuid = start()
+        show_practice(alice, session_uuid)
+        state = alice.get(f"/api/practice/sessions/{session_uuid}").get_json()["session"]
+        checkpoint = {
+            "seq": state["checkpoint_seq"] + 1,
+            "prev_hash": state["checkpoint_hash"],
+            "snapshot": {"entries": [], "draft": None},
+        }
+        legacy = alice.post(
+            f"/api/practice/sessions/{session_uuid}/finish",
+            json={field: 1, "answers": [], "checkpoint": checkpoint},
+        )
+        assert legacy.status_code == 400, (field, legacy.get_json())
+        assert legacy.get_json()["error"]["code"] == "LEGACY_TIMING_FIELD"
 
 
 def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
@@ -366,12 +448,8 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     started = bob.post(f"/api/competitions/{comp_uuid}/sessions").get_json()
     bob_session = started["session"]["uuid"]
     _age_session(app, bob_session, 60000)
-    response = bob.post(
-        f"/api/practice/sessions/{bob_session}/finish",
-        json={
-            "duration_ms": 1,
-            "answers": [{"seq": 1, "inputs": ["张三", "123"]}],
-        },
+    response = finish_practice(
+        bob, bob_session, [{"seq": 1, "inputs": ["张三", "123"]}]
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
@@ -393,9 +471,8 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert "session" in alice_started, alice_started
     alice_session = alice_started["session"]["uuid"]
     _age_session(app, alice_session, 60000)
-    bad = alice.post(
-        f"/api/practice/sessions/{alice_session}/finish",
-        json={"answers": [{"seq": 1, "inputs": ["张" * 40, "123"]}]},
+    bad = finish_practice(
+        alice, alice_session, [{"seq": 1, "inputs": ["张" * 40, "123"]}]
     )
     assert bad.status_code == 200, bad.get_json()
     result = bad.get_json()["session"]
@@ -407,11 +484,14 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["threshold_met"] is False
     assert result["score"] == 0
     assert alice.post(f"/api/competitions/{comp_uuid}/finish").status_code == 200
-    late = alice.post(
-        f"/api/practice/sessions/{alice_session}/finish",
-        json={"answers": [{"seq": 1, "inputs": ["张三", "123"]}]},
+    # Once accepted, a retry is an idempotent read of the recorded result even
+    # if the competition or request payload changed meanwhile.
+    late = finish_practice(
+        alice, alice_session, [{"seq": 1, "inputs": ["张三", "123"]}]
     )
-    assert late.status_code == 409
+    assert late.status_code == 200, late.get_json()
+    assert late.get_json()["session"]["score"] == result["score"]
+    assert late.get_json()["session"]["duration_ms"] == result["duration_ms"]
     with app.app_context():
         row = db.session.query(Competition).filter_by(uuid=comp_uuid).one()
         participants = db.session.query(CompetitionParticipant).filter_by(
@@ -426,14 +506,21 @@ def test_finishing_competition_abandons_inflight_attempt(app, make_user):
     make_user("bob")
     bob = login_as(app, "bob")
     comp = _start_competition(alice, bank, start=False)
-    assert bob.post("/api/competitions/join", json={"code": comp["join_code"]}).status_code == 200
+    assert bob.post(f"/api/competitions/{comp['uuid']}/join").status_code == 200
     assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
     started = bob.post(f"/api/competitions/{comp['uuid']}/sessions").get_json()
     assert started["session"]["status"] == "in_progress"
     assert alice.post(f"/api/competitions/{comp['uuid']}/finish").status_code == 200
     late = bob.post(
         f"/api/practice/sessions/{started['session']['uuid']}/finish",
-        json={"answers": []},
+        json={
+            "answers": [],
+            "checkpoint": {
+                "seq": 1,
+                "prev_hash": "",
+                "snapshot": {"entries": [], "draft": None},
+            },
+        },
     )
     assert late.status_code == 409
     assert late.get_json()["error"]["code"] in {"SESSION_FINISHED", "COMPETITION_FINISHED"}
@@ -474,7 +561,7 @@ def test_admin_clears_user_rate_limit_state(app, make_user):
             json={"current_password": "wrong-pass", "new_password": "newpassword456"},
         )
     assert response.status_code == 429
-    response = admin.post(f"/api/admin/users/{alice_uuid}/clear-rate-limit")
+    response = admin.post(f"/api/admin/users/{alice_uuid}/clear-limits")
     assert response.status_code == 200
     response = alice.post(
         "/api/auth/change-password",
@@ -482,13 +569,13 @@ def test_admin_clears_user_rate_limit_state(app, make_user):
     )
     assert response.status_code == 200, response.get_json()
 
-    # PATCH can also clear limits; aliases are documented as equivalent.
+    # Removed compatibility aliases are no longer accepted.
     response = admin.patch(
         f"/api/admin/users/{alice_uuid}", json={"clear_rate_limits": True}
     )
-    assert response.status_code == 200
-    assert "cleared" in response.get_json()
-    assert admin.post(f"/api/admin/users/{alice_uuid}/reset-limits").status_code == 200
+    assert response.status_code == 400
+    assert admin.post(f"/api/admin/users/{alice_uuid}/reset-limits").status_code == 404
+    assert admin.post(f"/api/admin/users/{alice_uuid}/clear-rate-limit").status_code == 404
 
     logs = admin.get("/api/admin/audit-logs?action=user.clear_limits").get_json()
     assert logs["pagination"]["total"] >= 1

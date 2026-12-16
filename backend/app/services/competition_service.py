@@ -471,6 +471,8 @@ def join_by_code(user: User, code) -> Competition:
     comp = db.session.scalar(select(Competition).where(Competition.join_code == join_code))
     if comp is None or not can_view_competition(comp, user):
         raise ApiError("COMPETITION_NOT_FOUND", "邀请码无效", 404)
+    if comp.visibility != "private":
+        raise ApiError("VALIDATION_ERROR", "公开比赛无需邀请码，请直接加入", 400)
     join_competition(comp, user)
     return comp
 

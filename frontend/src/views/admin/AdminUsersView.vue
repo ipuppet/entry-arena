@@ -11,6 +11,7 @@ import {
   PASSWORD_MIN_LENGTH,
   validateNewPassword,
 } from '../../utils/validation'
+import { confirmAction } from '../../utils/confirm'
 
 const auth = useAuthStore()
 
@@ -54,7 +55,11 @@ async function toggleActive(user) {
   if (busyUuid.value) return
   const next = !user.is_active
   const verb = next ? '启用' : '禁用'
-  if (!window.confirm(`确定${verb}用户「${user.nickname}」（${user.username}）吗？`)) return
+  const confirmed = await confirmAction(
+    `确定${verb}用户「${user.nickname}」（${user.username}）吗？`,
+    { title: `${verb}用户`, confirmText: verb, danger: !next }
+  )
+  if (!confirmed) return
   busyUuid.value = user.uuid
   try {
     await api.patch(`/admin/users/${user.uuid}`, { is_active: next })
@@ -69,12 +74,11 @@ async function toggleActive(user) {
 
 async function clearLimits(user) {
   if (busyUuid.value) return
-  if (
-    !window.confirm(
-      `确定清除用户「${user.nickname}」（${user.username}）的登录、修改密码和邀请码等限流记录吗？`
-    )
+  const confirmed = await confirmAction(
+    `确定清除用户「${user.nickname}」（${user.username}）的登录、修改密码和邀请码等限流记录吗？`,
+    { title: '清除限流记录', confirmText: '清除', danger: true }
   )
-    return
+  if (!confirmed) return
   busyUuid.value = user.uuid
   try {
     const { data } = await api.post(`/admin/users/${user.uuid}/clear-limits`)

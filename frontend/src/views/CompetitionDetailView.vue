@@ -16,6 +16,7 @@ import {
   errorHintLabel as formatErrorHintLabel,
   answerRevisionLabel as formatAnswerRevisionLabel,
 } from '../utils/format'
+import { confirmAction } from '../utils/confirm'
 
 const route = useRoute()
 const router = useRouter()
@@ -194,18 +195,28 @@ async function runLifecycle(action) {
         comp.value?.visibility === 'private'
           ? '发布后私有比赛不会出现在未参加者的列表，用户（包括创建者）需凭邀请码主动加入。创建者默认不参赛。确定发布吗？'
           : '发布后公开比赛会显示在列表中，用户（包括创建者）无需邀请码即可直接加入。创建者默认不参赛。确定发布吗？',
+      title: '发布比赛',
+      confirmText: '发布',
       ok: '比赛已发布',
     },
     start: {
       confirm: '开始后参赛者即可答题，比赛设置不能再修改，也不能再加入。确定开始吗？',
+      title: '开始比赛',
+      confirmText: '开始比赛',
       ok: '比赛已开始',
     },
     finish: {
       confirm: '结束后所有尚未提交的答题将记为未完成。确定结束比赛吗？',
+      title: '结束比赛',
+      confirmText: '结束比赛',
       ok: '比赛已结束',
     },
   }[action]
-  if (messages.confirm && !window.confirm(messages.confirm)) return
+  const confirmed = await confirmAction(messages.confirm, {
+    title: messages.title,
+    confirmText: messages.confirmText,
+  })
+  if (!confirmed) return
   busy.value = action
   try {
     const { data } = await api.post(`/competitions/${uuid.value}/${action}`)
@@ -221,12 +232,6 @@ async function runLifecycle(action) {
 
 async function startAttempt() {
   if (busy.value) return
-  if (
-    !window.confirm(
-      `比赛使用列：${columnsText(comp.value?.columns) || '—'}；错误提示：${errorHintLabel.value}；退回修改：${answerRevisionLabel.value}。每位参赛者只能开始一次答题。开始后计时立即生效，答题期间可退出，之后可继续答题但不能重新开始；确定开始答题吗？`
-    )
-  )
-    return
   busy.value = 'attempt'
   try {
     const { data } = await api.post(`/competitions/${uuid.value}/sessions`)
@@ -274,7 +279,11 @@ function continueAttempt() {
 
 async function removeCompetition() {
   if (busy.value) return
-  if (!window.confirm(`确定删除比赛「${comp.value.title}」吗？参赛者的练习历史会保留，但排行榜将不再可见。`)) return
+  const confirmed = await confirmAction(
+    `确定删除比赛「${comp.value.title}」吗？参赛者的练习历史会保留，但排行榜将不再可见。`,
+    { title: '删除比赛', confirmText: '删除', danger: true }
+  )
+  if (!confirmed) return
   busy.value = 'delete'
   try {
     await api.delete(`/competitions/${uuid.value}`)

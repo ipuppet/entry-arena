@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import threading
 from datetime import timedelta
 from functools import wraps
@@ -14,10 +17,10 @@ from sqlalchemy.orm.exc import ObjectDeletedError
 from app.extensions import db
 from app.models.bank import QuestionBank
 from app.models.competition import Competition, CompetitionParticipant
-from app.models.practice import PracticeAnswer, PracticeSession
+from app.models.practice import PracticeAnswer, PracticeCheckpoint, PracticeSession
 from app.models.user import User
 from app.services import bank_service, scoring
-from app.utils import ApiError, paginated, resolve_columns, utcnow
+from app.utils import ApiError, paginated, resolve_columns, to_iso_ms, utcnow
 
 MAX_DURATION_MS = 24 * 60 * 60 * 1000  # 24 hours
 
@@ -52,13 +55,13 @@ def _clean_input(value) -> str:
     return value
 
 
-def _clean_elapsed(value) -> int | None:
+def _clean_elapsed(value, field: str = "elapsed_ms") -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ApiError("VALIDATION_ERROR", "elapsed_ms 必须是整数", 400)
+        raise ApiError("VALIDATION_ERROR", f"{field} 必须是整数", 400)
     if value < 0 or value > MAX_DURATION_MS:
-        raise ApiError("VALIDATION_ERROR", "elapsed_ms 超出范围", 400)
+        raise ApiError("VALIDATION_ERROR", f"{field} 超出范围", 400)
     return value
 
 
@@ -71,6 +74,116 @@ def _question_targets(question, bank_columns, selected_keys) -> list[str]:
         return [values[index_by_key[key]] for key in selected_keys]
     except (KeyError, IndexError):
         raise ApiError("BANK_NOT_AVAILABLE", "题库列配置已变化，请重新选择题目列", 409)
+
+
+def _server_elapsed_ms(session: PracticeSession, now=None) -> int:
+    """Authoritative elapsed time from server-observed start to ``now``.
+
+    Before the ``shown`` receipt the value is 0 for internal arithmetic; API
+    serialization returns ``None`` until timing has actually begun.
+    """
+    if session.timing_started_at is None:
+        return 0
+    now = now or utcnow()
+    return max(0, int((now - session.timing_started_at).total_seconds() * 1000))
+
+
+def _active_competition_participant(session: PracticeSession) -> CompetitionParticipant | None:
+    """Validate that a linked competition attempt may still make progress."""
+    if session.competition_id is None:
+        return None
+    competition = db.session.get(Competition, session.competition_id)
+    if competition is None or competition.status != "running":
+        raise ApiError("COMPETITION_FINISHED", "比赛已结束，本次答题不能再提交", 409)
+    participant = db.session.scalar(
+        select(CompetitionParticipant).where(
+            CompetitionParticipant.session_id == session.id
+        )
+    )
+    if participant is None or participant.status != "in_progress":
+        raise ApiError("SESSION_NOT_ACTIVE", "本次比赛答题已失效，不能提交", 409)
+    return participant
+
+
+def _normalize_checkpoint_snapshot(session: PracticeSession, raw) -> dict:
+    """Validate and canonicalize a client progress snapshot.
+
+    The full typed draft is not persisted by checkpoints.  A canonical form is
+    needed so identical retries hash identically while JSON key ordering or
+    entry ordering from the client cannot make an idempotent retry look new.
+    """
+    if not isinstance(raw, dict):
+        raise ApiError("VALIDATION_ERROR", "checkpoint.snapshot 必须是对象", 400)
+    raw_entries = raw.get("entries")
+    if not isinstance(raw_entries, list):
+        raise ApiError("VALIDATION_ERROR", "checkpoint.snapshot.entries 必须是数组", 400)
+    answers_by_seq = {answer.seq: answer for answer in session.answers}
+    normalized_entries: list[dict] = []
+    seen: set[int] = set()
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            raise ApiError("VALIDATION_ERROR", "entries 的每一项必须是对象", 400)
+        seq = item.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int):
+            raise ApiError("VALIDATION_ERROR", "seq 必须是整数", 400)
+        if seq in seen:
+            raise ApiError("DUPLICATE_SEQ", f"题目 seq={seq} 重复提交", 400)
+        answer = answers_by_seq.get(seq)
+        if answer is None:
+            raise ApiError("INVALID_SEQ", f"题目 seq={seq} 不存在", 400)
+        seen.add(seq)
+        targets = list(answer.target_values or [])
+        inputs = _clean_answer_inputs(item.get("inputs"), targets, seq)
+        elapsed = _clean_elapsed(item.get("elapsed_ms"))
+        normalized_entries.append(
+            {"seq": seq, "inputs": inputs, "elapsed_ms": elapsed}
+        )
+    normalized_entries.sort(key=lambda entry: entry["seq"])
+
+    raw_draft = raw.get("draft")
+    normalized_draft = None
+    if raw_draft is not None:
+        if not isinstance(raw_draft, dict):
+            raise ApiError("VALIDATION_ERROR", "checkpoint.snapshot.draft 必须是对象或 null", 400)
+        seq = raw_draft.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int):
+            raise ApiError("VALIDATION_ERROR", "draft.seq 必须是整数", 400)
+        answer = answers_by_seq.get(seq)
+        if answer is None:
+            raise ApiError("INVALID_SEQ", f"题目 seq={seq} 不存在", 400)
+        targets = list(answer.target_values or [])
+        inputs = _clean_answer_inputs(raw_draft.get("inputs"), targets, seq)
+        normalized_draft = {"seq": seq, "inputs": inputs}
+    return {"entries": normalized_entries, "draft": normalized_draft}
+
+
+def _checkpoint_stats(session: PracticeSession, snapshot: dict) -> tuple[int, int]:
+    """Return target-capped non-whitespace chars and committed row count."""
+    answers_by_seq = {answer.seq: answer for answer in session.answers}
+    chars = 0
+    committed_rows = snapshot["entries"]
+    rows = list(committed_rows)
+    if snapshot["draft"] is not None:
+        rows.append(snapshot["draft"])
+    for row in rows:
+        targets = list(answers_by_seq[row["seq"]].target_values or [])
+        for value, target in zip(row["inputs"], targets):
+            typed = len("".join(str(value).split()))
+            expected = len("".join(str(target).split()))
+            chars += min(typed, expected)
+    return chars, len(committed_rows)
+
+
+def _checkpoint_digest(
+    session: PracticeSession, seq: int, prev_hash: str, snapshot: dict
+) -> str:
+    canonical = json.dumps(
+        snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    # Domain-separate per session and sequence so a digest from another attempt
+    # can never be replayed as this attempt's chain head.
+    material = f"{session.uuid}:{seq}:{prev_hash}\n{canonical}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
 @_practice_serialized
@@ -226,6 +339,133 @@ def _clean_answer_inputs(raw, targets: list[str], seq: int) -> list[str]:
     return cleaned
 
 
+def shown_session(session: PracticeSession, user: User) -> PracticeSession:
+    """Record the server receipt of the client's "questions are on screen" ack.
+
+    The first accepted receipt sets the authoritative timing origin.  Repeated
+    calls (page refresh, retried request after a lost response) are idempotent
+    and never reset the clock.
+    """
+    if session.competition_id is not None:
+        from app.services import competition_service
+
+        with competition_service.competition_guard():
+            _refresh_session_or_404(session)
+            return _shown_session_locked(session, user)
+    with _PRACTICE_LOCK:
+        _refresh_session_or_404(session)
+        return _shown_session_locked(session, user)
+
+
+def _shown_session_locked(session: PracticeSession, user: User) -> PracticeSession:
+    if session.user_id != user.id:
+        raise ApiError("FORBIDDEN", "只能操作自己的练习", 403)
+    if session.status != "in_progress":
+        raise ApiError("SESSION_FINISHED", "该练习已结束，不能开始计时", 409)
+    _active_competition_participant(session)
+    if session.timing_started_at is None:
+        session.timing_started_at = utcnow()
+        db.session.commit()
+    return session
+
+
+def save_checkpoint(session: PracticeSession, user: User, data: dict) -> dict:
+    """Append one server-received progress checkpoint and return its ack.
+
+    Retrying the exact same ``seq`` + ``prev_hash`` + snapshot is idempotent:
+    if the original response was lost, the server returns the already stored
+    receipt instead of appending a duplicate or rejecting the retry.
+    """
+    if session.competition_id is not None:
+        from app.services import competition_service
+
+        with competition_service.competition_guard():
+            _refresh_session_or_404(session)
+            return _save_checkpoint_locked(session, user, data)
+    with _PRACTICE_LOCK:
+        _refresh_session_or_404(session)
+        return _save_checkpoint_locked(session, user, data)
+
+
+def _save_checkpoint_locked(
+    session: PracticeSession, user: User, data: dict
+) -> dict:
+    if session.user_id != user.id:
+        raise ApiError("FORBIDDEN", "只能操作自己的练习", 403)
+    if session.status == "finished":
+        raise ApiError("SESSION_FINISHED", "该练习已结束，不能继续保存进度", 409)
+    if session.status != "in_progress":
+        raise ApiError("SESSION_FINISHED", "该练习已失效，不能继续保存进度", 409)
+    _active_competition_participant(session)
+    if session.timing_started_at is None:
+        raise ApiError("TIMING_NOT_STARTED", "题目尚未确认显示，计时还未开始", 409)
+
+    seq = data.get("seq")
+    if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+        raise ApiError("VALIDATION_ERROR", "checkpoint.seq 必须是正整数", 400)
+    prev_hash = data.get("prev_hash")
+    if not isinstance(prev_hash, str):
+        raise ApiError("VALIDATION_ERROR", "checkpoint.prev_hash 必须是字符串", 400)
+    snapshot = _normalize_checkpoint_snapshot(session, data.get("snapshot"))
+    digest = _checkpoint_digest(session, seq, prev_hash, snapshot)
+
+    # Idempotent retry of the checkpoint currently at the head.  The digest
+    # binds seq, prev_hash and snapshot, so a different payload conflicts.
+    if seq == session.checkpoint_seq:
+        existing = db.session.scalar(
+            select(PracticeCheckpoint).where(
+                PracticeCheckpoint.session_id == session.id,
+                PracticeCheckpoint.seq == seq,
+            )
+        )
+        if existing is not None and hmac.compare_digest(existing.content_hash, digest):
+            return _checkpoint_response(session, existing)
+        raise ApiError(
+            "CHECKPOINT_CONFLICT",
+            "该分段确认序号已存在且内容不一致，请重新同步进度",
+            409,
+        )
+    if seq != session.checkpoint_seq + 1 or prev_hash != session.checkpoint_hash:
+        raise ApiError(
+            "CHECKPOINT_OUT_OF_ORDER",
+            "分段确认序号或前置确认不一致，请重新同步进度",
+            409,
+        )
+
+    now = utcnow()
+    char_count, row_count = _checkpoint_stats(session, snapshot)
+    checkpoint = PracticeCheckpoint(
+        session_id=session.id,
+        seq=seq,
+        received_at=now,
+        content_hash=digest,
+        char_count=char_count,
+        row_count=row_count,
+    )
+    db.session.add(checkpoint)
+    session.checkpoint_seq = seq
+    session.checkpoint_hash = digest
+    db.session.commit()
+    return _checkpoint_response(session, checkpoint, now)
+
+
+def _checkpoint_response(
+    session: PracticeSession,
+    checkpoint: PracticeCheckpoint,
+    now=None,
+) -> dict:
+    return {
+        "ack": {
+            "seq": checkpoint.seq,
+            "hash": checkpoint.content_hash,
+            "received_at": to_iso_ms(checkpoint.received_at),
+            "char_count": checkpoint.char_count,
+            "row_count": checkpoint.row_count,
+            "server_elapsed_ms": _server_elapsed_ms(session, now),
+        }
+    }
+
+
 def finish_session(session: PracticeSession, user: User, data: dict) -> PracticeSession:
     # Competition state transitions are serialized by the competition lock
     # together with finish_competition()/start_attempt().  Ordinary practice
@@ -247,35 +487,35 @@ def _finish_session_locked(
 ) -> PracticeSession:
     if session.user_id != user.id:
         raise ApiError("FORBIDDEN", "只能提交自己的练习，管理员也不能代交", 403)
+    # The finish endpoint is idempotent for the attempt's owner.  If the
+    # original response was lost, a retry returns the already recorded result
+    # without rescoring, mutating answers, or rejecting a legitimate offline
+    # recovery.
+    if session.status == "finished":
+        return session
     if session.status != "in_progress":
         raise ApiError("SESSION_FINISHED", "该练习已结束，不能重复提交", 409)
 
     now = utcnow()
-    if session.competition_id is not None:
-        competition = db.session.get(Competition, session.competition_id)
-        if competition is None or competition.status != "running":
-            raise ApiError(
-                "COMPETITION_FINISHED", "比赛已结束，本次答题不能再提交", 409
-            )
-        participant = db.session.scalar(
-            select(CompetitionParticipant).where(
-                CompetitionParticipant.session_id == session.id
-            )
+    participant = _active_competition_participant(session)
+    if session.timing_started_at is None:
+        raise ApiError("TIMING_NOT_STARTED", "题目尚未确认显示，计时还未开始", 409)
+    # Client-reported elapsed time is no longer part of the scoring protocol.
+    # Reject the removed field explicitly so an old client cannot believe it
+    # still controls duration.
+    if "completed_elapsed_ms" in data or "duration_ms" in data:
+        raise ApiError(
+            "LEGACY_TIMING_FIELD",
+            "不再接受客户端用时；请使用服务器计时与分段确认协议",
+            400,
         )
-        if participant is None or participant.status != "in_progress":
-            raise ApiError(
-                "SESSION_NOT_ACTIVE", "本次比赛答题已失效，不能提交", 409
-            )
 
     raw_answers = data.get("answers")
     if not isinstance(raw_answers, list):
         raise ApiError("VALIDATION_ERROR", "answers 必须是数组", 400)
-    # Never trust client-supplied duration: the server measures from its own
-    # started_at timestamp.  Legacy clients may still send duration_ms; it is
-    # ignored for scoring and display.
-    duration_ms = max(
-        0, int((now - session.started_at).total_seconds() * 1000)
-    )
+    # Official duration is the server receive time of this accepted finish
+    # minus the server receive time of the first `shown` acknowledgement.
+    duration_ms = _server_elapsed_ms(session, now)
 
     answers_by_seq = {answer.seq: answer for answer in session.answers}
     seen: set[int] = set()
@@ -302,6 +542,60 @@ def _finish_session_locked(
         submitted[seq] = (inputs, elapsed)
         answer.input_values = inputs
         answer.elapsed_ms = elapsed
+
+    raw_checkpoint = data.get("checkpoint")
+    if not isinstance(raw_checkpoint, dict):
+        raise ApiError("VALIDATION_ERROR", "checkpoint 必须是对象", 400)
+    checkpoint_seq = raw_checkpoint.get("seq")
+    if (
+        isinstance(checkpoint_seq, bool)
+        or not isinstance(checkpoint_seq, int)
+        or checkpoint_seq < 1
+    ):
+        raise ApiError("VALIDATION_ERROR", "checkpoint.seq 必须是正整数", 400)
+    checkpoint_prev = raw_checkpoint.get("prev_hash")
+    if not isinstance(checkpoint_prev, str):
+        raise ApiError("VALIDATION_ERROR", "checkpoint.prev_hash 必须是字符串", 400)
+    if (
+        checkpoint_seq != session.checkpoint_seq + 1
+        or checkpoint_prev != session.checkpoint_hash
+    ):
+        raise ApiError(
+            "CHECKPOINT_OUT_OF_ORDER",
+            "提交前的分段确认已过期，请先重新同步进度",
+            409,
+        )
+    snapshot = _normalize_checkpoint_snapshot(
+        session, raw_checkpoint.get("snapshot")
+    )
+    if snapshot["draft"] is not None:
+        raise ApiError("VALIDATION_ERROR", "最终确认不能包含未提交草稿", 400)
+    entries_by_seq = {entry["seq"]: entry for entry in snapshot["entries"]}
+    if set(entries_by_seq) != set(submitted):
+        raise ApiError(
+            "CHECKPOINT_MISMATCH", "最终确认的进度与 answers 不一致，请重新同步", 409
+        )
+    for seq, (inputs, _elapsed) in submitted.items():
+        if entries_by_seq[seq]["inputs"] != inputs:
+            raise ApiError(
+                "CHECKPOINT_MISMATCH", "最终确认的内容与 answers 不一致，请重新同步", 409
+            )
+    checkpoint_digest = _checkpoint_digest(
+        session, checkpoint_seq, checkpoint_prev, snapshot
+    )
+    char_count, row_count = _checkpoint_stats(session, snapshot)
+    db.session.add(
+        PracticeCheckpoint(
+            session_id=session.id,
+            seq=checkpoint_seq,
+            received_at=now,
+            content_hash=checkpoint_digest,
+            char_count=char_count,
+            row_count=row_count,
+        )
+    )
+    session.checkpoint_seq = checkpoint_seq
+    session.checkpoint_hash = checkpoint_digest
 
     # Judge the whole attempt in row order.  Unsubmitted rows are included as
     # blank placeholders so missing earlier cells count as wrong, while cells

@@ -3,7 +3,7 @@
 from app.models.user import User
 from app.models.bank import Question, QuestionBank
 from app.models.competition import Competition, CompetitionParticipant
-from app.models.practice import PracticeAnswer, PracticeSession
+from app.models.practice import PracticeAnswer, PracticeCheckpoint, PracticeSession
 from app.models.audit import AuditLog
 
 __all__ = [
@@ -14,5 +14,6 @@ __all__ = [
     "CompetitionParticipant",
     "PracticeSession",
     "PracticeAnswer",
+    "PracticeCheckpoint",
     "AuditLog",
 ]

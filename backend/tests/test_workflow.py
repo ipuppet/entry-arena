@@ -5,11 +5,17 @@ from __future__ import annotations
 from datetime import timedelta
 
 from app.extensions import db
-from app.models.practice import PracticeAnswer, PracticeSession
+from app.models.practice import PracticeAnswer, PracticeCheckpoint, PracticeSession
 from app.models.user import User
 from app.utils import utcnow
 
-from tests.conftest import create_bank, login_as, register
+from tests.conftest import (
+    create_bank,
+    finish_practice,
+    login_as,
+    register,
+    show_practice,
+)
 
 
 COLUMNS = [
@@ -49,10 +55,12 @@ def _keys(bank):
 
 
 def _age_session(app, session_uuid, milliseconds):
-    """Server-measured duration: move started_at back in the DB."""
+    """Move both creation and authoritative timing origin back in the DB."""
     with app.app_context():
         session = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
-        session.started_at = utcnow() - timedelta(milliseconds=milliseconds)
+        aged = utcnow() - timedelta(milliseconds=milliseconds)
+        session.started_at = aged
+        session.timing_started_at = aged
         db.session.commit()
 
 
@@ -180,15 +188,13 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
 
     session_uuid = started["session"]["uuid"]
     _age_session(app, session_uuid, 60000)
-    response = bob.post(
-        f"/api/practice/sessions/{session_uuid}/finish",
-        json={
-            "duration_ms": 60000,
-            "answers": [
-                {"seq": 1, "inputs": ["张三", "1250.50"]},
-                {"seq": 2, "inputs": ["李四", "1.00"]},
-            ],
-        },
+    response = finish_practice(
+        bob,
+        session_uuid,
+        [
+            {"seq": 1, "inputs": ["张三", "1250.50"]},
+            {"seq": 2, "inputs": ["李四", "1.00"]},
+        ],
     )
     assert response.status_code == 200
     session = response.get_json()["session"]
@@ -259,10 +265,10 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     assert published["participant_count"] == 0
     assert published["my_participant"] is None
     assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["join_code"] is None
-    joined = bob.post("/api/competitions/join", json={"code": comp["join_code"]})
+    joined = bob.post(f"/api/competitions/{comp_uuid}/join")
     assert joined.status_code == 200, joined.get_json()
     # The creator is a host by default; they must join explicitly to compete.
-    joined_creator = alice.post("/api/competitions/join", json={"code": comp["join_code"]})
+    joined_creator = alice.post(f"/api/competitions/{comp_uuid}/join")
     assert joined_creator.status_code == 200, joined_creator.get_json()
     assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
 
@@ -274,15 +280,13 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
         ["李四", "0.99"],
     ]
     _age_session(app, bob_started["session"]["uuid"], 60000)
-    response = bob.post(
-        f"/api/practice/sessions/{bob_started['session']['uuid']}/finish",
-        json={
-            "duration_ms": 60000,
-            "answers": [
-                {"seq": 1, "inputs": ["张三", "1250.50"]},
-                {"seq": 2, "inputs": ["李四", "0.99"]},
-            ],
-        },
+    response = finish_practice(
+        bob,
+        bob_started["session"]["uuid"],
+        [
+            {"seq": 1, "inputs": ["张三", "1250.50"]},
+            {"seq": 2, "inputs": ["李四", "0.99"]},
+        ],
     )
     bob_result = response.get_json()["session"]
     assert bob_result["total_chars"] == 15
@@ -298,15 +302,13 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
 
     alice_started = alice.post(f"/api/competitions/{comp_uuid}/sessions").get_json()
     _age_session(app, alice_started["session"]["uuid"], 60000)
-    response = alice.post(
-        f"/api/practice/sessions/{alice_started['session']['uuid']}/finish",
-        json={
-            "duration_ms": 60000,
-            "answers": [
-                {"seq": 1, "inputs": ["张三", "1250.50"]},
-                {"seq": 2, "inputs": ["李四", "1.00"]},
-            ],
-        },
+    response = finish_practice(
+        alice,
+        alice_started["session"]["uuid"],
+        [
+            {"seq": 1, "inputs": ["张三", "1250.50"]},
+            {"seq": 2, "inputs": ["李四", "1.00"]},
+        ],
     )
     alice_result = response.get_json()["session"]
     # Row 1 is fully correct (2 cells); row 2 has 1 correct and 1 wrong cell.
@@ -341,9 +343,15 @@ def test_practice_resume_recent_and_cancel(app, make_user):
     first = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
     first_uuid = first["session"]["uuid"]
     _age_session(app, first_uuid, 60000)
-    response = alice.post(
-        f"/api/practice/sessions/{first_uuid}/finish",
-        json={"answers": [{"seq": 1, "inputs": ["张三", "11010119900307651X", "000123", "1250.50"]}]},
+    response = finish_practice(
+        alice,
+        first_uuid,
+        [
+            {
+                "seq": 1,
+                "inputs": ["张三", "11010119900307651X", "000123", "1250.50"],
+            }
+        ],
     )
     assert response.status_code == 200, response.get_json()
 
@@ -404,9 +412,10 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     script = "<script>alert(1)</script>"
     overlong = "x" * 300
     inputs = [injection, script, overlong, "1250.50"]
-    response = alice.post(
-        f"/api/practice/sessions/{session_uuid}/finish",
-        json={"answers": [{"seq": 1, "inputs": inputs}]},
+    response = finish_practice(
+        alice,
+        session_uuid,
+        [{"seq": 1, "inputs": inputs}],
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
@@ -441,9 +450,10 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     amount_uuid = amount_only["session"]["uuid"]
     _age_session(app, amount_uuid, 60000)
     too_long = "1250.50" + "9" * 500
-    response = alice.post(
-        f"/api/practice/sessions/{amount_uuid}/finish",
-        json={"answers": [{"seq": 1, "inputs": [too_long]}]},
+    response = finish_practice(
+        alice,
+        amount_uuid,
+        [{"seq": 1, "inputs": [too_long]}],
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
@@ -469,9 +479,10 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     ).get_json()
     session_uuid = started["session"]["uuid"]
     _age_session(app, session_uuid, 60000)
-    response = alice.post(
-        f"/api/practice/sessions/{session_uuid}/finish",
-        json={"answers": [{"seq": 1, "inputs": ["错误", ""]}]},
+    response = finish_practice(
+        alice,
+        session_uuid,
+        [{"seq": 1, "inputs": ["错误", ""]}],
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
@@ -497,9 +508,10 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     ).get_json()
     gap_uuid = started["session"]["uuid"]
     _age_session(app, gap_uuid, 60000)
-    response = alice.post(
-        f"/api/practice/sessions/{gap_uuid}/finish",
-        json={"answers": [{"seq": 1, "inputs": ["", "11010119900307651X", "000123", "1250.50"]}]},
+    response = finish_practice(
+        alice,
+        gap_uuid,
+        [{"seq": 1, "inputs": ["", "11010119900307651X", "000123", "1250.50"]}],
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
@@ -545,6 +557,11 @@ def test_competition_visibility_public_join_and_private_hiding(app, make_user):
     assert [item["uuid"] for item in listed] == [comp_uuid]
     assert listed[0]["join_code"] is None
     assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["join_code"] is None
+    refused_code = bob.post(
+        "/api/competitions/join", json={"code": comp["join_code"]}
+    )
+    assert refused_code.status_code == 400
+    assert refused_code.get_json()["error"]["code"] == "VALIDATION_ERROR"
     joined = bob.post(f"/api/competitions/{comp_uuid}/join")
     assert joined.status_code == 200, joined.get_json()
     assert joined.get_json()["competition"]["my_participant"]["status"] == "joined"
@@ -596,9 +613,7 @@ def test_error_hint_preference_and_competition_override(app, make_user):
         assert response.status_code == 201, response.get_json()
         comp = response.get_json()["competition"]
         assert alice.post(f"/api/competitions/{comp['uuid']}/publish").status_code == 200
-        assert alice.post(
-            "/api/competitions/join", json={"code": comp["join_code"]}
-        ).status_code == 200
+        assert alice.post(f"/api/competitions/{comp['uuid']}/join").status_code == 200
         assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
         attempt = alice.post(f"/api/competitions/{comp['uuid']}/sessions")
         assert attempt.status_code == 201, attempt.get_json()
@@ -668,9 +683,7 @@ def test_answer_revision_preference_and_competition_override(app, make_user):
         assert response.status_code == 201, response.get_json()
         comp = response.get_json()["competition"]
         assert alice.post(f"/api/competitions/{comp['uuid']}/publish").status_code == 200
-        assert alice.post(
-            "/api/competitions/join", json={"code": comp["join_code"]}
-        ).status_code == 200
+        assert alice.post(f"/api/competitions/{comp['uuid']}/join").status_code == 200
         assert alice.post(f"/api/competitions/{comp['uuid']}/start").status_code == 200
         attempt = alice.post(f"/api/competitions/{comp['uuid']}/sessions")
         assert attempt.status_code == 201, attempt.get_json()
@@ -817,3 +830,173 @@ def test_new_user_preferences_defaults(app, make_user):
     me = alice.get("/api/auth/me").get_json()["user"]
     assert me["show_error_hints"] is True
     assert me["allow_answer_revision"] is True
+
+
+def test_checkpoint_chain_ack_and_terminal_atomicity(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user)
+    created = alice.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"]}
+    ).get_json()
+    session_uuid = created["session"]["uuid"]
+
+    def checkpoint(seq, prev_hash, entries, draft=None):
+        return {
+            "seq": seq,
+            "prev_hash": prev_hash,
+            "snapshot": {"entries": entries, "draft": draft},
+        }
+
+    # No progress receipt, and no official clock, before questions are visible.
+    early = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints",
+        json=checkpoint(1, "", [], None),
+    )
+    assert early.status_code == 409
+    assert early.get_json()["error"]["code"] == "TIMING_NOT_STARTED"
+
+    shown = show_practice(alice, session_uuid)
+    assert shown["timing_started_at"] is not None
+    assert shown["checkpoint_seq"] == 0
+    assert shown["checkpoint_hash"] == ""
+
+    # A checkpoint records both committed rows and the in-progress draft.
+    first_payload = checkpoint(
+        1,
+        "",
+        [],
+        {"seq": 1, "inputs": ["张", "", "", ""]},
+    )
+    first = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints", json=first_payload
+    )
+    assert first.status_code == 200, first.get_json()
+    ack1 = first.get_json()["ack"]
+    assert ack1["seq"] == 1
+    assert len(ack1["hash"]) == 64
+    assert ack1["char_count"] == 1
+    assert ack1["row_count"] == 0
+    assert ack1["received_at"]
+    assert ack1["server_elapsed_ms"] >= 0
+
+    # Retrying the same segment returns the original receipt without appending.
+    retry = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints", json=first_payload
+    )
+    assert retry.status_code == 200, retry.get_json()
+    retry_ack = retry.get_json()["ack"]
+    for field in ("seq", "hash", "received_at", "char_count", "row_count"):
+        assert retry_ack[field] == ack1[field]
+    # The receipt identity is stable; elapsed time continues to advance.
+    assert retry_ack["server_elapsed_ms"] >= ack1["server_elapsed_ms"]
+    detail = alice.get(f"/api/practice/sessions/{session_uuid}").get_json()
+    assert detail["session"]["checkpoint_seq"] == 1
+    assert detail["session"]["checkpoint_hash"] == ack1["hash"]
+    assert [item["seq"] for item in detail["checkpoints"]] == [1]
+
+    # Reusing a sequence for different content conflicts; reaching ahead or
+    # using the wrong predecessor is rejected as out of order.
+    conflict = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints",
+        json=checkpoint(1, "", [], {"seq": 1, "inputs": ["张三", "", "", ""]}),
+    )
+    assert conflict.status_code == 409
+    assert conflict.get_json()["error"]["code"] == "CHECKPOINT_CONFLICT"
+    out_of_order = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints",
+        json=checkpoint(2, "", [], None),
+    )
+    assert out_of_order.status_code == 409
+    assert out_of_order.get_json()["error"]["code"] == "CHECKPOINT_OUT_OF_ORDER"
+
+    completed_row = {
+        "seq": 1,
+        "inputs": ["张三", "11010119900307651X", "000123", "1250.50"],
+        "elapsed_ms": 1000,
+    }
+    second_payload = checkpoint(
+        2, ack1["hash"], [completed_row], {"seq": 2, "inputs": ["李", "", "", ""]}
+    )
+    second = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints", json=second_payload
+    )
+    assert second.status_code == 200, second.get_json()
+    ack2 = second.get_json()["ack"]
+    assert ack2["seq"] == 2
+    assert ack2["hash"] != ack1["hash"]
+    assert ack2["row_count"] == 1
+    assert ack2["char_count"] > ack1["char_count"]
+    detail = alice.get(f"/api/practice/sessions/{session_uuid}").get_json()
+    assert detail["checkpoints"][0]["content_hash"] == ack1["hash"]
+    assert detail["checkpoints"][1]["content_hash"] == ack2["hash"]
+
+    # The terminal checkpoint must advance the chain, contain no draft, and
+    # match the submitted answers. Rejections leave the head untouched.
+    final_answers = [
+        {
+            "seq": 1,
+            "inputs": ["张三", "11010119900307651X", "000123", "1250.50"],
+            "elapsed_ms": 1000,
+        }
+    ]
+    draft_terminal = finish_practice(
+        alice,
+        session_uuid,
+        final_answers,
+        checkpoint=checkpoint(
+            3, ack2["hash"], final_answers, {"seq": 2, "inputs": ["李", "", "", ""]}
+        ),
+    )
+    assert draft_terminal.status_code == 400, draft_terminal.get_json()
+    mismatch = finish_practice(
+        alice,
+        session_uuid,
+        final_answers,
+        checkpoint=checkpoint(
+            3,
+            ack2["hash"],
+            [{"seq": 1, "inputs": ["张三", "", "", ""], "elapsed_ms": 0}],
+            None,
+        ),
+    )
+    assert mismatch.status_code == 409, mismatch.get_json()
+    assert mismatch.get_json()["error"]["code"] == "CHECKPOINT_MISMATCH"
+    detail = alice.get(f"/api/practice/sessions/{session_uuid}").get_json()
+    assert detail["session"]["status"] == "in_progress"
+    assert detail["session"]["checkpoint_seq"] == 2
+    assert [item["seq"] for item in detail["checkpoints"]] == [1, 2]
+
+    _age_session(app, session_uuid, 60000)
+    finished = finish_practice(alice, session_uuid, final_answers)
+    assert finished.status_code == 200, finished.get_json()
+    result = finished.get_json()["session"]
+    assert 59000 <= result["duration_ms"] <= 61000
+    assert result["checkpoint_seq"] == 3
+    assert result["checkpoint_hash"] != ack2["hash"]
+    detail = alice.get(f"/api/practice/sessions/{session_uuid}").get_json()
+    assert [item["seq"] for item in detail["checkpoints"]] == [1, 2, 3]
+    assert detail["checkpoints"][2]["content_hash"] == result["checkpoint_hash"]
+
+    # A retried finish is a read of the recorded result, even with an old
+    # payload; it cannot alter answers, score or append another checkpoint.
+    retry_finish = alice.post(
+        f"/api/practice/sessions/{session_uuid}/finish",
+        json={"completed_elapsed_ms": 1, "answers": [], "checkpoint": {}},
+    )
+    assert retry_finish.status_code == 200, retry_finish.get_json()
+    assert retry_finish.get_json()["session"]["score"] == result["score"]
+    assert retry_finish.get_json()["session"]["duration_ms"] == result["duration_ms"]
+    detail = alice.get(f"/api/practice/sessions/{session_uuid}").get_json()
+    assert len(detail["checkpoints"]) == 3
+    late_checkpoint = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints",
+        json=checkpoint(4, result["checkpoint_hash"], final_answers, None),
+    )
+    assert late_checkpoint.status_code == 409
+    assert late_checkpoint.get_json()["error"]["code"] == "SESSION_FINISHED"
+
+    # Deleting the attempt cascades through its receipt ledger.
+    with app.app_context():
+        session = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
+        db.session.delete(session)
+        db.session.commit()
+        assert db.session.query(PracticeCheckpoint).count() == 0

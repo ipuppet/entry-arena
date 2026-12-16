@@ -8,6 +8,7 @@ import { notify } from '../notify'
 import ScoreSummary from '../components/ScoreSummary.vue'
 import ScoreFormula from '../components/ScoreFormula.vue'
 import AnswerDetailTable from '../components/AnswerDetailTable.vue'
+import { confirmAction } from '../utils/confirm'
 import {
   countCharacters,
   formatAccuracy,
@@ -25,12 +26,12 @@ const { session, columns, questions, entries, result, loading } = storeToRefs(pr
 const currentValues = ref([])
 const activeField = ref(0)
 const submitting = ref(false)
-const now = ref(Date.now())
+const now = ref(performance.now())
 const startingAgain = ref(false)
 const cancelling = ref(false)
 const fieldEls = {}
 let timerId = null
-let questionStart = Date.now()
+let questionStart = performance.now()
 // The partially typed next row, kept aside while an earlier row is edited.
 let draftBeforeEdit = null
 // Which input item was clicked when reopening an answered row.
@@ -38,9 +39,20 @@ let editStartField = 0
 
 const elapsedMs = computed(() => {
   if (result.value) return result.value.duration_ms
-  if (!session.value?.started_at) return 0
-  return Math.max(0, now.value - new Date(session.value.started_at).getTime())
+  // Display-only monotonic estimate anchored to the latest server elapsed
+  // value. The scored duration is issued by the server on finish.
+  return practice.elapsedAt(now.value)
 })
+
+// Freeze only the local display when the last cell is committed (or an early
+// finish is confirmed). The server receive clock remains authoritative; the
+// frozen value is never sent as the official duration.
+function stopClock() {
+  if (practice.completedElapsedMs !== null || result.value) return
+  if (!session.value || !practice.timingReady) return
+  const elapsed = practice.elapsedAt(performance.now())
+  practice.markCompleted(elapsed)
+}
 
 const elapsedText = computed(() => formatDuration(elapsedMs.value))
 
@@ -98,6 +110,28 @@ const allowRevision = computed(() => {
   return true
 })
 
+// Once the last cell is committed (or the user confirms ending early) the
+// attempt is over: the clock stays frozen, editing is locked, and only
+// submitting/retrying the frozen result remains possible.
+const completionLocked = computed(
+  () =>
+    practice.completedElapsedMs !== null ||
+    (practice.currentSeq === null && practice.answeredCount > 0)
+)
+
+const inputsLocked = computed(
+  () =>
+    !practice.timingReady ||
+    completionLocked.value ||
+    submitting.value ||
+    !!result.value ||
+    !!practice.syncError
+)
+
+const revisionAvailable = computed(
+  () => allowRevision.value && !inputsLocked.value
+)
+
 const tableStyle = computed(() => ({
   minWidth: `${58 + columns.value.length * 2 * 190}px`,
 }))
@@ -122,16 +156,52 @@ function resetCurrent() {
   activeField.value = 0
 }
 
+// Keep the local draft in the store for offline recovery and checkpoint
+// snapshots. Empty untouched rows are not worth confirming until the user
+// types something (or is editing a saved row).
+function syncDraft() {
+  if (
+    !session.value ||
+    session.value.status !== 'in_progress' ||
+    result.value ||
+    practice.completedElapsedMs !== null ||
+    !practice.timingReady
+  ) {
+    return
+  }
+  const seq = practice.currentSeq
+  const hasInput = currentValues.value.some((value) => value !== '')
+  if (seq === null || (!hasInput && practice.editingSeq === null)) {
+    practice.setDraft(null, [])
+    return
+  }
+  practice.setDraft(seq, [...currentValues.value], activeField.value)
+}
+
 async function loadSession(uuid) {
   draftBeforeEdit = null
   resetCurrent()
-  questionStart = Date.now()
+  questionStart = performance.now()
   try {
     await practice.load(uuid)
     if (practice.session && practice.session.status === 'in_progress') {
-      resetCurrent()
-      questionStart = Date.now()
+      const seq = practice.currentSeq
+      const draft = practice.draft
+      if (seq !== null && draft && draft.seq === seq) {
+        currentValues.value = Array.from(
+          { length: columns.value.length },
+          (_, index) => draft.input_values?.[index] ?? ''
+        )
+        activeField.value = Math.min(
+          Math.max(0, draft.activeField ?? 0),
+          Math.max(0, columns.value.length - 1)
+        )
+      } else {
+        resetCurrent()
+      }
+      questionStart = performance.now()
       focusField(activeField.value)
+      practice.syncNow(true)
     } else {
       resetCurrent()
     }
@@ -141,19 +211,22 @@ async function loadSession(uuid) {
 }
 
 function onFieldInput(index, event) {
+  if (inputsLocked.value) return
   currentValues.value[index] = event.target.value
+  syncDraft()
 }
 
 function commitCurrent() {
   const seq = practice.currentSeq
   if (seq === null) return
-  const elapsed = Math.max(0, Date.now() - questionStart)
+  const elapsed = Math.max(0, performance.now() - questionStart)
   practice.record(seq, [...currentValues.value], elapsed)
-  questionStart = Date.now()
+  questionStart = performance.now()
 }
 
 function onEnter(index) {
   if (submitting.value || !session.value || result.value) return
+  if (inputsLocked.value) return
   if (practice.currentSeq === null) return
   if (index < columns.value.length - 1) {
     activeField.value = index + 1
@@ -168,22 +241,26 @@ function onEnter(index) {
     // when every row was already answered.  The currentSeq watcher restores
     // the untouched draft for the next row (when there is one).
     if (practice.currentSeq === null) {
+      stopClock()
       resetCurrent()
       focusField(0)
     }
     return
   }
   if (practice.currentSeq === null) {
+    stopClock()
     resetCurrent()
+    syncDraft()
     finish(false)
   } else {
     resetCurrent()
+    syncDraft()
     focusField(0)
   }
 }
 
 function beginEditRow(seq, fieldIndex = 0) {
-  if (!allowRevision.value || submitting.value || result.value) return
+  if (!revisionAvailable.value) return
   if (!(seq in practice.entries)) return
   if (practice.editingSeq === null && practice.currentSeq !== null) {
     // Switching to an earlier answered row changes currentSeq.  Remember the
@@ -202,6 +279,7 @@ function cancelEditRow() {
   if (practice.editingSeq === null) return
   practice.cancelEdit()
   if (practice.currentSeq === null) {
+    stopClock()
     resetCurrent()
     focusField(0)
   }
@@ -209,26 +287,29 @@ function cancelEditRow() {
 
 async function finish(manual = true) {
   if (submitting.value || !session.value || result.value) return
-  if (
-    manual &&
-    practice.currentSeq !== null &&
-    (hasCurrentInput.value || practice.editingSeq !== null)
-  ) {
+  const pendingSeq = manual ? practice.currentSeq : null
+  const pendingRow =
+    pendingSeq !== null && (hasCurrentInput.value || practice.editingSeq !== null)
+  const pendingNewRow = pendingRow && !(pendingSeq in practice.entries)
+  const left = practice.total - practice.answeredCount - (pendingNewRow ? 1 : 0)
+  const alreadyEnded = practice.completedElapsedMs !== null
+  if (manual && left > 0 && !alreadyEnded) {
+    const confirmed = await confirmAction(
+      `还有 ${left} 题未作答。计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率；此前已填错的项和留空项会记为错误项。确定结束并提交吗？`,
+      { title: '结束并提交', confirmText: '结束并提交' }
+    )
+    if (!confirmed) return
+  }
+  if (pendingRow) {
     // Ending early: keep the partially typed row as an answered (likely wrong) row.
     commitCurrent()
   }
-  if (manual && practice.answeredCount < practice.total) {
-    const left = practice.total - practice.answeredCount
-    if (
-      !window.confirm(
-        `还有 ${left} 题未作答。计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率；此前已填错的项和留空项会记为错误项。确定结束并提交吗？`
-      )
-    )
-      return
-  }
+  stopClock()
   submitting.value = true
   try {
-    // 用时由服务端按 started_at 计算，前端仅提交逐题输入。
+    // The server confirms the terminal checkpoint and issues the official
+    // duration. If the network is unavailable this remains pending locally
+    // and the sync loop retries automatically.
     await practice.finish()
     resetCurrent()
   } catch {
@@ -252,12 +333,11 @@ function leavePractice() {
 
 async function cancelPractice() {
   if (cancelling.value || submitting.value) return
-  if (
-    !window.confirm(
-      '取消本次练习后不会保存任何记录，已输入内容也会丢弃。确定取消练习吗？'
-    )
+  const confirmed = await confirmAction(
+    '取消本次练习后不会保存任何记录，已输入内容也会丢弃。确定取消练习吗？',
+    { title: '确认取消练习', confirmText: '取消练习', danger: true }
   )
-    return
+  if (!confirmed) return
   cancelling.value = true
   try {
     await practice.cancel()
@@ -293,8 +373,10 @@ async function practiceAgain() {
 let stopRouteWatch = null
 onMounted(async () => {
   timerId = window.setInterval(() => {
-    now.value = Date.now()
+    now.value = performance.now()
+    practice.syncNow()
   }, 250)
+  window.addEventListener('online', handleOnline)
   await loadSession(route.params.sessionUuid)
   if (result.value) {
     await nextTick()
@@ -311,7 +393,13 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (timerId) window.clearInterval(timerId)
   if (stopRouteWatch) stopRouteWatch()
+  window.removeEventListener('online', handleOnline)
+  practice.persist()
 })
+
+function handleOnline() {
+  practice.syncNow(true)
+}
 
 watch(
   () => result.value?.uuid,
@@ -356,7 +444,23 @@ watch(
       } else {
         resetCurrent()
       }
-      questionStart = Date.now()
+      syncDraft()
+      questionStart = performance.now()
+      focusField(activeField.value)
+    }
+  }
+)
+
+watch(
+  () => practice.timingReady,
+  (ready) => {
+    if (
+      ready &&
+      session.value &&
+      session.value.status === 'in_progress' &&
+      !result.value &&
+      !inputsLocked.value
+    ) {
       focusField(activeField.value)
     }
   }
@@ -450,6 +554,10 @@ watch(
           <span class="muted small">用时</span>
           <strong class="mono">{{ elapsedText }}</strong>
         </div>
+        <div class="ph-stat">
+          <span class="muted small">已确认分段</span>
+          <strong class="mono">{{ practice.checkpoint.seq }}</strong>
+        </div>
         <button
           class="btn"
           type="button"
@@ -468,9 +576,46 @@ watch(
         >
           <span v-if="cancelling" class="spinner"></span>取消练习
         </button>
-        <button class="btn btn-danger" type="button" :disabled="submitting || cancelling" @click="finish(true)">
-          结束{{ session.competition ? '答题' : '练习' }}
+        <button
+          class="btn btn-danger"
+          type="button"
+          :disabled="submitting || cancelling || !practice.timingReady || !!practice.syncError"
+          @click="finish(true)"
+        >
+          <template v-if="practice.completedElapsedMs !== null">
+            {{ session.competition ? '重试提交答题' : '重试提交练习' }}
+          </template>
+          <template v-else>结束{{ session.competition ? '答题' : '练习' }}</template>
         </button>
+      </div>
+
+      <div
+        v-if="!practice.timingReady && !practice.syncError"
+        class="card notice-warn sync-banner"
+      >
+        <span v-if="practice.syncOffline">
+          网络已断开，正在等待与服务器确认题目已显示；确认后开始计时并允许输入。
+        </span>
+        <span v-else>正在与服务器确认题目已显示，确认后开始计时并允许输入…</span>
+      </div>
+      <div v-if="practice.syncError" class="card notice-warn sync-banner sync-error">
+        {{ practice.syncError }}
+      </div>
+      <div
+        v-else-if="practice.completedElapsedMs !== null && practice.finishPending"
+        class="card notice-warn sync-banner"
+      >
+        <span>
+          本机已停止显示计时，正在等待服务器确认提交；网络恢复后会自动重试，最终用时以服务器收包为准。
+        </span>
+      </div>
+      <div
+        v-else-if="practice.syncOffline && practice.timingReady && !practice.finishPending"
+        class="card notice-warn sync-banner"
+      >
+        <span>
+          网络异常，计时不会暂停；输入已保存在本地，恢复网络后会自动同步并分段确认。
+        </span>
       </div>
 
       <div v-if="session.competition" class="threshold-bar card notice-warn">
@@ -548,7 +693,7 @@ watch(
                 >
                   <template v-if="q.seq in entries && practice.currentSeq !== q.seq">
                     <button
-                      v-if="allowRevision"
+                      v-if="revisionAvailable"
                       class="input-edit-trigger"
                       type="button"
                       :title="`点击修改第 ${q.seq} 题`"
@@ -571,6 +716,7 @@ watch(
                     spellcheck="false"
                     :aria-label="`输入${col.header}`"
                     :placeholder="col.header"
+                    :disabled="inputsLocked"
                     @input="onFieldInput(index, $event)"
                     @keydown.enter.prevent="onEnter(index)"
                   />
@@ -589,8 +735,11 @@ watch(
         </template>
          ：按 <kbd>Enter</kbd> 依次跳到下一列，在最后一列按 <kbd>Enter</kbd> 提交本行并进入下一行。
         得分按速度与正确率综合评定（满分 100 分），详见 <RouterLink to="/scoring">计分说明</RouterLink>。每个输入项只判定对错；开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
-        <template v-if="allowRevision">
+        <template v-if="revisionAvailable">
           当前允许退回修改：点击已完成题目的任一输入项即可重新编辑该行并定位到该项，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
+        </template>
+        <template v-else-if="completionLocked">
+          答题已结束，不能再修改答案；如提交失败，可点击“结束{{ session.competition ? '答题' : '练习' }}”重试提交。
         </template>
         <template v-else>
           当前不允许退回修改：每行提交后不能再编辑。

@@ -149,7 +149,6 @@ def me():
 
 
 @bp.patch("/profile")
-@bp.patch("/me")
 @login_required
 def update_profile():
     """Update the current user's editable profile fields.

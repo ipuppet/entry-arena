@@ -6,7 +6,7 @@ import uuid as uuid_lib
 
 from app.extensions import db
 from app.services import scoring
-from app.utils import to_iso, utcnow
+from app.utils import to_iso, to_iso_ms, utcnow
 
 SESSION_STATUSES = ("in_progress", "finished", "abandoned")
 
@@ -57,6 +57,12 @@ class PracticeSession(db.Model):
     duration_ms = db.Column(db.Integer, nullable=False, default=0)
     status = db.Column(db.String(16), nullable=False, default="in_progress")
     started_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    # Authoritative timing origin: set when the server receives the client's
+    # `shown` acknowledgement, never when the session was created.  The end is
+    # the server receive time of the accepted finish request.
+    timing_started_at = db.Column(db.DateTime, nullable=True)
+    checkpoint_seq = db.Column(db.Integer, nullable=False, default=0)
+    checkpoint_hash = db.Column(db.String(64), nullable=False, default="")
     finished_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
@@ -70,6 +76,12 @@ class PracticeSession(db.Model):
         passive_deletes=True,
         order_by="PracticeAnswer.seq",
         lazy="selectin",
+    )
+    checkpoints = db.relationship(
+        "PracticeCheckpoint",
+        back_populates="session",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
     def to_dict(self, include_answers: bool = False, include_user: bool = False) -> dict:
@@ -91,6 +103,14 @@ class PracticeSession(db.Model):
             effective_revision = (
                 bool(self.user.allow_answer_revision) if self.user else False
             )
+        if self.status == "finished":
+            server_elapsed_ms = self.duration_ms
+        elif self.timing_started_at is not None:
+            server_elapsed_ms = max(
+                0, int((utcnow() - self.timing_started_at).total_seconds() * 1000)
+            )
+        else:
+            server_elapsed_ms = None
         data = {
             "uuid": self.uuid,
             "bank_uuid": self.bank.uuid if self.bank else None,
@@ -115,6 +135,10 @@ class PracticeSession(db.Model):
             "duration_ms": self.duration_ms,
             "show_error_hints": effective_hints,
             "allow_answer_revision": effective_revision,
+            "timing_started_at": to_iso_ms(self.timing_started_at),
+            "server_elapsed_ms": server_elapsed_ms,
+            "checkpoint_seq": self.checkpoint_seq,
+            "checkpoint_hash": self.checkpoint_hash,
             "status": self.status,
             "started_at": to_iso(self.started_at),
             "finished_at": to_iso(self.finished_at),
@@ -208,4 +232,44 @@ class PracticeAnswer(db.Model):
             "answered": inputs is not None,
             "fields_correct": list(scoring_result.get("fields_correct") or []),
             "fields_scored": list(scoring_result.get("fields_scored") or []),
+        }
+
+
+class PracticeCheckpoint(db.Model):
+    """Receipt-anchored progress checkpoint for one timed attempt.
+
+    Only a hash of the canonical progress snapshot is retained; the raw typed
+    draft continues to live in the client's local cache.  Keeping the receive
+    timeline lets reviewers distinguish gradual server-observed progress from
+    an answer delivered in one instantaneous burst.
+    """
+
+    __tablename__ = "practice_checkpoints"
+    __table_args__ = (
+        db.UniqueConstraint("session_id", "seq", name="uq_practice_checkpoints_session_seq"),
+        db.Index("ix_practice_checkpoints_session_received", "session_id", "received_at"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    session_id = db.Column(
+        db.Integer,
+        db.ForeignKey("practice_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    seq = db.Column(db.Integer, nullable=False)
+    received_at = db.Column(db.DateTime, nullable=False)
+    content_hash = db.Column(db.String(64), nullable=False)
+    char_count = db.Column(db.Integer, nullable=False, default=0)
+    row_count = db.Column(db.Integer, nullable=False, default=0)
+
+    session = db.relationship("PracticeSession", back_populates="checkpoints")
+
+    def to_dict(self) -> dict:
+        return {
+            "seq": self.seq,
+            "received_at": to_iso_ms(self.received_at),
+            "content_hash": self.content_hash,
+            "char_count": self.char_count,
+            "row_count": self.row_count,
         }

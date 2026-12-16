@@ -95,21 +95,6 @@ class SlidingWindowLimiter:
             self._after_operation(now)
             return True, None, now
 
-    def record(self, key: str, window_seconds: int) -> None:
-        """Record one event without checking a limit (kept for compatibility)."""
-        if window_seconds <= 0:
-            return
-        now = time.monotonic()
-        with self._lock:
-            events = self._events.get(key)
-            if events is None:
-                events = deque()
-                self._events[key] = events
-            self._prune(events, window_seconds, now)
-            self._windows[key] = window_seconds
-            events.append(now)
-            self._after_operation(now)
-
     def release(self, key: str, token: float | None) -> None:
         """Remove one previously reserved event (e.g. a successful login)."""
         if token is None:

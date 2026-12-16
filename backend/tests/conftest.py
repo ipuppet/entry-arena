@@ -96,3 +96,37 @@ def create_bank(
     )
     assert response.status_code == 200, response.get_json()
     return response.get_json()["bank"]
+
+
+def show_practice(client, session_uuid):
+    """Acknowledge that the questions are visible and start server timing."""
+    response = client.post(f"/api/practice/sessions/{session_uuid}/shown")
+    assert response.status_code == 200, response.get_json()
+    return response.get_json()["session"]
+
+
+def finish_practice(client, session_uuid, answers, *, checkpoint=None):
+    """Submit a practice attempt using a valid terminal checkpoint.
+
+    Tests that care about timing age ``timing_started_at`` (via ``_age_session``)
+    before calling this helper; otherwise the shown receipt is sent first.
+    """
+    if checkpoint is None:
+        response = client.get(f"/api/practice/sessions/{session_uuid}")
+        assert response.status_code == 200, response.get_json()
+        state = response.get_json()["session"]
+        if state["status"] == "in_progress":
+            if state["timing_started_at"] is None:
+                state = show_practice(client, session_uuid)
+            checkpoint = {
+                "seq": state["checkpoint_seq"] + 1,
+                "prev_hash": state["checkpoint_hash"],
+                "snapshot": {
+                    "entries": [dict(answer) for answer in answers],
+                    "draft": None,
+                },
+            }
+    return client.post(
+        f"/api/practice/sessions/{session_uuid}/finish",
+        json={"answers": answers, "checkpoint": checkpoint},
+    )

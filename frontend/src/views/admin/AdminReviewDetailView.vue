@@ -5,6 +5,7 @@ import api from '../../api/client'
 import { notify } from '../../notify'
 import { columnsText, formatDateTime, statusLabel } from '../../utils/format'
 import QuestionPreviewTable from '../../components/QuestionPreviewTable.vue'
+import { confirmAction } from '../../utils/confirm'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,7 +41,11 @@ async function review(action) {
       return
     }
   } else {
-    if (!window.confirm(`确定通过题库「${bank.value.name}」吗？通过后将对全体用户可用。`)) return
+    const confirmed = await confirmAction(
+      `确定通过题库「${bank.value.name}」吗？通过后将对全体用户可用。`,
+      { title: '通过审核', confirmText: '通过' }
+    )
+    if (!confirmed) return
   }
   submitting.value = true
   try {

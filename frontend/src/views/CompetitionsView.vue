@@ -3,6 +3,8 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api/client'
 import { notify } from '../notify'
+import PaginationBar from '../components/PaginationBar.vue'
+import { usePagination } from '../composables/usePagination'
 import {
   columnsText,
   competitionStatusLabel,
@@ -13,12 +15,8 @@ import {
 } from '../utils/format'
 
 const router = useRouter()
-const PAGE_SIZE = 10
 
-const loading = ref(true)
 const items = ref([])
-const pagination = ref({ page: 1, page_size: PAGE_SIZE, total: 0, pages: 0 })
-const page = ref(1)
 const scope = ref('all')
 const scopes = [
   { value: 'all', label: '全部比赛' },
@@ -26,33 +24,20 @@ const scopes = [
   { value: 'joined', label: '我参加的' },
 ]
 
+const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+  const { data } = await api.get('/competitions', {
+    params: { scope: scope.value, page: p, page_size: 10 },
+  })
+  items.value = data.items
+  return data.pagination
+}, { fallbackOnEmptyPage: true })
+
 const code = ref('')
 const joining = ref(false)
 const joiningUuid = ref('')
 
-async function load() {
-  loading.value = true
-  try {
-    const { data } = await api.get('/competitions', {
-      params: { scope: scope.value, page: page.value, page_size: PAGE_SIZE },
-    })
-    items.value = data.items
-    pagination.value = data.pagination
-  } catch {
-    // toast shown by interceptor
-  } finally {
-    loading.value = false
-  }
-}
-
 function changeScope() {
-  page.value = 1
-  load()
-}
-
-function goPage(next) {
-  if (next < 1 || next > pagination.value.pages || next === page.value) return
-  page.value = next
+  resetPage()
   load()
 }
 
@@ -225,11 +210,13 @@ onMounted(load)
         </table>
       </div>
 
-      <div v-if="pagination.pages > 1" class="pagination">
-        <button class="btn btn-sm" type="button" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-        <span>第 {{ page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 场</span>
-        <button class="btn btn-sm" type="button" :disabled="page >= pagination.pages" @click="goPage(page + 1)">下一页</button>
-      </div>
+      <PaginationBar
+        :page="page"
+        :pages="pagination.pages"
+        :total="pagination.total"
+        unit="场"
+        @change="goPage"
+      />
     </div>
   </div>
 </template>

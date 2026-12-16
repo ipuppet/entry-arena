@@ -3,34 +3,19 @@ import { onMounted, ref } from 'vue'
 import api from '../../api/client'
 import { notify } from '../../notify'
 import { formatDateTime } from '../../utils/format'
+import PaginationBar from '../../components/PaginationBar.vue'
+import { usePagination } from '../../composables/usePagination'
 
-const PAGE_SIZE = 15
-const loading = ref(true)
 const items = ref([])
-const pagination = ref({ page: 1, page_size: PAGE_SIZE, total: 0, pages: 0 })
-const page = ref(1)
 const busyUuid = ref('')
 
-async function load() {
-  loading.value = true
-  try {
-    const { data } = await api.get('/admin/banks', {
-      params: { status: 'approved', page: page.value, page_size: PAGE_SIZE },
-    })
-    items.value = data.items
-    pagination.value = data.pagination
-  } catch {
-    // toast shown by interceptor
-  } finally {
-    loading.value = false
-  }
-}
-
-function goPage(next) {
-  if (next < 1 || next > pagination.value.pages || next === page.value) return
-  page.value = next
-  load()
-}
+const { loading, page, pagination, load, goPage } = usePagination(async (p) => {
+  const { data } = await api.get('/admin/banks', {
+    params: { status: 'approved', page: p, page_size: 15 },
+  })
+  items.value = data.items
+  return data.pagination
+}, { fallbackOnEmptyPage: true })
 
 async function toggleSet(bank) {
   if (busyUuid.value) return
@@ -131,11 +116,13 @@ onMounted(load)
         </table>
       </div>
 
-      <div v-if="pagination.pages > 1" class="pagination">
-        <button class="btn btn-sm" type="button" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-        <span>第 {{ page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 个</span>
-        <button class="btn btn-sm" type="button" :disabled="page >= pagination.pages" @click="goPage(page + 1)">下一页</button>
-      </div>
+      <PaginationBar
+        :page="page"
+        :pages="pagination.pages"
+        :total="pagination.total"
+        unit="个"
+        @change="goPage"
+      />
     </div>
   </div>
 </template>

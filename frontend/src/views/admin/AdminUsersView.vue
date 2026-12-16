@@ -4,44 +4,34 @@ import api from '../../api/client'
 import { useAuthStore } from '../../stores/auth'
 import { notify } from '../../notify'
 import { formatDateTime } from '../../utils/format'
+import PaginationBar from '../../components/PaginationBar.vue'
+import { usePagination } from '../../composables/usePagination'
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  validateNewPassword,
+} from '../../utils/validation'
 
-const PAGE_SIZE = 10
 const auth = useAuthStore()
 
-const loading = ref(true)
 const users = ref([])
 const q = ref('')
-const page = ref(1)
-const pagination = ref({ page: 1, page_size: PAGE_SIZE, total: 0, pages: 0 })
 const busyUuid = ref('')
 const resetTarget = ref(null)
 const resetSaving = ref(false)
 const resetError = ref('')
 const resetForm = ref({ password: '', confirm: '' })
 
-async function load() {
-  loading.value = true
-  try {
-    const params = { page: page.value, page_size: PAGE_SIZE }
-    if (q.value.trim()) params.q = q.value.trim()
-    const { data } = await api.get('/admin/users', { params })
-    users.value = data.items
-    pagination.value = data.pagination
-  } catch {
-    // toast shown by interceptor
-  } finally {
-    loading.value = false
-  }
-}
+const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+  const params = { page: p, page_size: 10 }
+  if (q.value.trim()) params.q = q.value.trim()
+  const { data } = await api.get('/admin/users', { params })
+  users.value = data.items
+  return data.pagination
+}, { fallbackOnEmptyPage: true })
 
 function search() {
-  page.value = 1
-  load()
-}
-
-function goPage(next) {
-  if (next < 1 || next > pagination.value.pages || next === page.value) return
-  page.value = next
+  resetPage()
   load()
 }
 
@@ -122,12 +112,9 @@ async function submitResetPassword() {
   if (resetSaving.value || !resetTarget.value) return
   resetError.value = ''
   const { password, confirm } = resetForm.value
-  if (password.length < 8 || password.length > 128) {
-    resetError.value = '新密码长度须为 8–128 个字符'
-    return
-  }
-  if (password !== confirm) {
-    resetError.value = '两次输入的密码不一致'
+  const passwordError = validateNewPassword(password, confirm)
+  if (passwordError) {
+    resetError.value = passwordError
     return
   }
   resetSaving.value = true
@@ -245,13 +232,13 @@ onMounted(load)
         </table>
       </div>
 
-      <div v-if="pagination.pages > 1" class="pagination">
-        <button class="btn btn-sm" type="button" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-        <span>第 {{ page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 位用户</span>
-        <button class="btn btn-sm" type="button" :disabled="page >= pagination.pages" @click="goPage(page + 1)">
-          下一页
-        </button>
-      </div>
+      <PaginationBar
+        :page="page"
+        :pages="pagination.pages"
+        :total="pagination.total"
+        unit="位用户"
+        @change="goPage"
+      />
     </div>
 
     <div v-if="resetTarget" class="modal-backdrop" @click.self="closeResetPassword">
@@ -267,15 +254,17 @@ onMounted(load)
         </p>
         <form @submit.prevent="submitResetPassword">
           <div class="field">
-            <label class="label" for="reset-pw">新密码（8–128 个字符）</label>
+            <label class="label" for="reset-pw">
+              新密码（{{ PASSWORD_MIN_LENGTH }}–{{ PASSWORD_MAX_LENGTH }} 个字符）
+            </label>
             <input
               id="reset-pw"
               v-model="resetForm.password"
               class="input"
               type="password"
               autocomplete="new-password"
-              minlength="8"
-              maxlength="128"
+              :minlength="PASSWORD_MIN_LENGTH"
+              :maxlength="PASSWORD_MAX_LENGTH"
               required
             />
           </div>
@@ -287,8 +276,8 @@ onMounted(load)
               class="input"
               type="password"
               autocomplete="new-password"
-              minlength="8"
-              maxlength="128"
+              :minlength="PASSWORD_MIN_LENGTH"
+              :maxlength="PASSWORD_MAX_LENGTH"
               required
             />
           </div>

@@ -2,6 +2,11 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  validateNewPassword,
+} from '../utils/validation'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -25,12 +30,9 @@ async function submit() {
     error.value = '请填写昵称和支行'
     return
   }
-  if (password.value.length < 8) {
-    error.value = '密码长度至少 8 位'
-    return
-  }
-  if (password.value !== confirm.value) {
-    error.value = '两次输入的密码不一致'
+  const passwordError = validateNewPassword(password.value, confirm.value)
+  if (passwordError) {
+    error.value = passwordError
     return
   }
   submitting.value = true
@@ -77,14 +79,18 @@ async function submit() {
           <input id="reg-branch" v-model="branch" class="input" maxlength="64" required />
         </div>
         <div class="form-row">
-          <label class="form-label" for="reg-password">密码</label>
+          <label class="form-label" for="reg-password">
+            密码（{{ PASSWORD_MIN_LENGTH }}–{{ PASSWORD_MAX_LENGTH }} 个字符）
+          </label>
           <input
             id="reg-password"
             v-model="password"
             type="password"
             class="input"
             autocomplete="new-password"
-            placeholder="至少 8 位"
+            :placeholder="`${PASSWORD_MIN_LENGTH}–${PASSWORD_MAX_LENGTH} 个字符`"
+            :minlength="PASSWORD_MIN_LENGTH"
+            :maxlength="PASSWORD_MAX_LENGTH"
             required
           />
         </div>
@@ -96,6 +102,8 @@ async function submit() {
             type="password"
             class="input"
             autocomplete="new-password"
+            :minlength="PASSWORD_MIN_LENGTH"
+            :maxlength="PASSWORD_MAX_LENGTH"
             required
           />
         </div>

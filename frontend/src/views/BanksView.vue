@@ -1,22 +1,18 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { onMounted, ref } from 'vue'
 import api from '../api/client'
-import ColumnPicker from '../components/ColumnPicker.vue'
 import { notify } from '../notify'
 import { useAuthStore } from '../stores/auth'
-import { usePracticeStore } from '../stores/practice'
 import { columnsText, formatDateTime, statusLabel } from '../utils/format'
+import PaginationBar from '../components/PaginationBar.vue'
+import PracticeStartDialog from '../components/PracticeStartDialog.vue'
+import QuestionPreviewTable from '../components/QuestionPreviewTable.vue'
+import { usePagination } from '../composables/usePagination'
 
 const auth = useAuthStore()
-const practice = usePracticeStore()
-const router = useRouter()
 const PAGE_SIZE = 10
 
-const loading = ref(true)
 const banks = ref([])
-const page = ref(1)
-const pagination = ref({ page: 1, page_size: PAGE_SIZE, total: 0, pages: 0 })
 const busyUuid = ref('')
 
 const previewBank = ref(null)
@@ -25,35 +21,17 @@ const previewColumns = ref([])
 const previewLoading = ref(false)
 
 const pickerBank = ref(null)
-const selectedKeys = ref([])
-const startingUuid = ref('')
 
-const pages = computed(() => pagination.value.pages || 0)
-
-async function load() {
-  loading.value = true
-  try {
+const { loading, page, pagination, load, goPage } = usePagination(
+  async (p) => {
     const { data } = await api.get('/banks', {
-      params: { scope: 'all', page: page.value, page_size: PAGE_SIZE },
+      params: { scope: 'all', page: p, page_size: PAGE_SIZE },
     })
     banks.value = data.items
-    pagination.value = data.pagination
-    if (page.value > 1 && banks.value.length === 0 && pagination.value.total > 0) {
-      page.value -= 1
-      await load()
-    }
-  } catch {
-    // toast shown by interceptor
-  } finally {
-    loading.value = false
-  }
-}
-
-function goPage(next) {
-  if (next < 1 || next > pages.value || next === page.value) return
-  page.value = next
-  load()
-}
+    return data.pagination
+  },
+  { pageSize: PAGE_SIZE, fallbackOnEmptyPage: true }
+)
 
 function isOwner(bank) {
   return !!bank.owner && bank.owner.uuid === auth.user?.uuid
@@ -151,30 +129,11 @@ function canSubmit(bank) {
 }
 
 function openPicker(bank) {
-  if (startingUuid.value) return
   pickerBank.value = bank
-  selectedKeys.value = (bank.columns || []).map((col) => col.key)
 }
 
 function closePicker() {
-  if (startingUuid.value) return
   pickerBank.value = null
-  selectedKeys.value = []
-}
-
-async function confirmPractice() {
-  const bank = pickerBank.value
-  if (!bank || selectedKeys.value.length === 0 || startingUuid.value) return
-  startingUuid.value = bank.uuid
-  try {
-    const sessionUuid = await practice.start(bank.uuid, selectedKeys.value)
-    pickerBank.value = null
-    router.push({ name: 'practice', params: { sessionUuid } })
-  } catch {
-    // toast shown by interceptor
-  } finally {
-    startingUuid.value = ''
-  }
 }
 
 onMounted(load)
@@ -244,12 +203,7 @@ onMounted(load)
               <td>
                 <div class="actions">
                   <button class="btn btn-sm" type="button" @click="openPreview(bank)">预览</button>
-                  <button
-                    class="btn btn-sm btn-primary"
-                    type="button"
-                    :disabled="!!startingUuid"
-                    @click="openPicker(bank)"
-                  >
+                  <button class="btn btn-sm btn-primary" type="button" @click="openPicker(bank)">
                     开始练习
                   </button>
                   <RouterLink
@@ -300,11 +254,13 @@ onMounted(load)
         </table>
       </div>
 
-      <div v-if="pages > 1" class="pagination">
-        <button class="btn btn-sm" type="button" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-        <span>第 {{ page }} / {{ pages }} 页，共 {{ pagination.total }} 个</span>
-        <button class="btn btn-sm" type="button" :disabled="page >= pages" @click="goPage(page + 1)">下一页</button>
-      </div>
+      <PaginationBar
+        :page="page"
+        :pages="pagination.pages"
+        :total="pagination.total"
+        unit="个"
+        @change="goPage"
+      />
     </div>
 
     <div v-if="previewBank" class="modal-backdrop" @click.self="previewBank = null">
@@ -321,60 +277,16 @@ onMounted(load)
         <div v-if="previewLoading" class="loading-block"><span class="spinner"></span>加载题目…</div>
         <div v-else-if="previewQuestions.length === 0" class="empty">这个题库还没有题目。</div>
         <div v-else class="question-preview">
-          <table class="table">
-            <thead>
-              <tr>
-                <th style="width: 60px">题号</th>
-                <th v-for="col in previewColumns" :key="col.key">{{ col.header }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="q in previewQuestions" :key="q.seq">
-                <td class="num muted">{{ q.seq }}</td>
-                <td v-for="(col, index) in previewColumns" :key="`${q.seq}-${col.key}`" class="preview-value">
-                  {{ q.values?.[index] }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <QuestionPreviewTable :columns="previewColumns" :questions="previewQuestions" />
         </div>
       </div>
     </div>
 
-    <div v-if="pickerBank" class="modal-backdrop" @click.self="closePicker">
-      <div class="modal" style="max-width: 620px" role="dialog" aria-modal="true" aria-labelledby="bank-practice-title">
-        <div class="modal-header">
-          <div>
-            <h2 id="bank-practice-title">选择练习列</h2>
-            <p class="muted small">{{ pickerBank.name }} · 默认全选，可取消不需要的列</p>
-          </div>
-          <button class="modal-close" type="button" aria-label="关闭" :disabled="!!startingUuid" @click="closePicker">×</button>
-        </div>
-        <ColumnPicker :columns="pickerBank.columns" v-model="selectedKeys" />
-        <p class="muted small">本次练习只显示并判定勾选的列；完成后的记录会保留本次使用的列快照。</p>
-        <div class="row-actions" style="margin-top: 14px">
-          <button
-            class="btn btn-primary"
-            type="button"
-            :disabled="!selectedKeys.length || !!startingUuid"
-            @click="confirmPractice"
-          >
-            <span v-if="startingUuid === pickerBank.uuid" class="spinner"></span>开始练习
-          </button>
-          <button class="btn btn-ghost" type="button" :disabled="!!startingUuid" @click="closePicker">取消</button>
-        </div>
-      </div>
-    </div>
+    <PracticeStartDialog v-if="pickerBank" :bank="pickerBank" @close="closePicker" />
   </div>
 </template>
 
 <style scoped>
-.preview-value {
-  font-family: var(--mono);
-  font-size: 0.86rem;
-  word-break: break-word;
-  max-width: 320px;
-}
 .owner-tag {
   margin-left: 6px;
 }

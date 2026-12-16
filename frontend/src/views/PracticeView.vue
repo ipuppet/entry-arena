@@ -7,6 +7,7 @@ import { useAuthStore } from '../stores/auth'
 import { notify } from '../notify'
 import ScoreSummary from '../components/ScoreSummary.vue'
 import ScoreFormula from '../components/ScoreFormula.vue'
+import AnswerDetailTable from '../components/AnswerDetailTable.vue'
 import {
   countCharacters,
   formatAccuracy,
@@ -289,26 +290,6 @@ async function practiceAgain() {
   }
 }
 
-function fieldScored(a, index) {
-  return !!a.fields_scored?.[index]
-}
-
-function isBlankValue(value) {
-  return String(value ?? '').trim() === ''
-}
-
-function cellResultClass(a, index) {
-  if (!fieldScored(a, index)) return ''
-  return a.fields_correct?.[index] ? 'cell-ok' : 'cell-bad'
-}
-
-function cellResultText(a, index) {
-  if (!fieldScored(a, index)) return '未完成'
-  if (a.fields_correct?.[index]) return '正确'
-  const reason = isBlankValue(a.input_values?.[index]) ? '留空' : '错误'
-  return reason
-}
-
 let stopRouteWatch = null
 onMounted(async () => {
   timerId = window.setInterval(() => {
@@ -420,49 +401,7 @@ watch(
         <div class="answer-section">
           <h2>作答明细（按输入项判定）</h2>
           <div v-if="!result.answers?.length" class="empty">本次没有作答项。</div>
-          <div v-else class="table-wrap">
-            <table class="table answer-table">
-              <thead>
-                <tr>
-                  <th>题号</th>
-                  <th v-for="col in columns" :key="`wt-${col.key}`">目标{{ col.header }}</th>
-                  <th v-for="col in columns" :key="`wi-${col.key}`">输入{{ col.header }}</th>
-                  <th class="text-right">用时</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="a in result.answers" :key="a.seq">
-                  <td class="num">{{ a.seq }}</td>
-                  <td
-                    v-for="(col, index) in columns"
-                    :key="`wt-${a.seq}-${col.key}`"
-                    class="num"
-                  >
-                    {{ a.target_values?.[index] }}
-                  </td>
-                  <td
-                    v-for="(col, index) in columns"
-                    :key="`wi-${a.seq}-${col.key}`"
-                    class="num result-input"
-                    :class="cellResultClass(a, index)"
-                  >
-                    <template v-if="!a.answered && !fieldScored(a, index)">
-                      <span class="muted">—</span>
-                    </template>
-                    <template v-else>
-                      <span class="done-input">
-                        {{ !isBlankValue(a.input_values?.[index]) ? a.input_values[index] : '（空）' }}
-                      </span>
-                      <small class="cell-points">{{ cellResultText(a, index) }}</small>
-                    </template>
-                  </td>
-                  <td class="num text-right">
-                    {{ a.elapsed_ms != null ? formatDuration(a.elapsed_ms) : '—' }}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <AnswerDetailTable v-else :columns="columns" :answers="result.answers" />
         </div>
 
         <div class="result-actions">
@@ -534,7 +473,7 @@ watch(
         </button>
       </div>
 
-      <div v-if="session.competition" class="threshold-bar card">
+      <div v-if="session.competition" class="threshold-bar card notice-warn">
         <span>最低录入速度 <strong>{{ session.min_speed_cpm }}</strong> 字符/分钟</span>
         <span>最低正确率 <strong>{{ formatAccuracy(session.min_accuracy) }}</strong></span>
         <span class="muted small">得分按速度与正确率综合评定（满分 100 分）；低于任一阈值，本次比赛得分记为 0 分</span>
@@ -707,8 +646,6 @@ watch(
   flex-wrap: wrap;
   margin-bottom: 14px;
   padding: 10px 18px;
-  background: #fff8ec;
-  border-color: #f3d7a8;
   font-size: 0.92rem;
 }
 
@@ -975,49 +912,6 @@ kbd {
 
 .answer-section {
   margin-top: 18px;
-}
-
-.answer-table {
-  min-width: 1040px;
-  font-size: 0.86rem;
-}
-
-.answer-table td {
-  vertical-align: top;
-}
-
-.cell-points {
-  display: block;
-  margin-top: 2px;
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.result-input.cell-ok {
-  background: #f4fbf7;
-}
-
-.result-input.cell-bad {
-  background: #ffe4e4;
-}
-
-.result-input.cell-ok .done-input,
-.result-input.cell-ok .cell-points {
-  color: var(--success);
-}
-
-.result-input.cell-bad .done-input,
-.result-input.cell-bad .cell-points {
-  color: var(--danger);
-}
-
-.result-input.cell-bad .done-input {
-  font-weight: 700;
-}
-
-.result-input.cell-ok .cell-points {
-  font-weight: 700;
 }
 
 .result-actions {

@@ -2,8 +2,9 @@
 import { onMounted, ref } from 'vue'
 import api from '../../api/client'
 import { formatDateTime, statusLabel } from '../../utils/format'
+import PaginationBar from '../../components/PaginationBar.vue'
+import { usePagination } from '../../composables/usePagination'
 
-const PAGE_SIZE = 10
 const statusFilter = ref('pending')
 const statusOptions = [
   { value: 'pending', label: '待审核' },
@@ -13,34 +14,17 @@ const statusOptions = [
   { value: '', label: '全部' },
 ]
 
-const loading = ref(true)
 const items = ref([])
-const pagination = ref({ page: 1, page_size: PAGE_SIZE, total: 0, pages: 0 })
-const page = ref(1)
-
-async function load() {
-  loading.value = true
-  try {
-    const params = { page: page.value, page_size: PAGE_SIZE }
-    if (statusFilter.value) params.status = statusFilter.value
-    const { data } = await api.get('/admin/banks', { params })
-    items.value = data.items
-    pagination.value = data.pagination
-  } catch {
-    // toast shown by interceptor
-  } finally {
-    loading.value = false
-  }
-}
+const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+  const params = { page: p, page_size: 10 }
+  if (statusFilter.value) params.status = statusFilter.value
+  const { data } = await api.get('/admin/banks', { params })
+  items.value = data.items
+  return data.pagination
+}, { fallbackOnEmptyPage: true })
 
 function changeFilter() {
-  page.value = 1
-  load()
-}
-
-function goPage(next) {
-  if (next < 1 || next > pagination.value.pages || next === page.value) return
-  page.value = next
+  resetPage()
   load()
 }
 
@@ -103,13 +87,13 @@ onMounted(load)
         </table>
       </div>
 
-      <div v-if="pagination.pages > 1" class="pagination">
-        <button class="btn btn-sm" type="button" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-        <span>第 {{ page }} / {{ pagination.pages }} 页，共 {{ pagination.total }} 个</span>
-        <button class="btn btn-sm" type="button" :disabled="page >= pagination.pages" @click="goPage(page + 1)">
-          下一页
-        </button>
-      </div>
+      <PaginationBar
+        :page="page"
+        :pages="pagination.pages"
+        :total="pagination.total"
+        unit="个"
+        @change="goPage"
+      />
     </div>
   </div>
 </template>

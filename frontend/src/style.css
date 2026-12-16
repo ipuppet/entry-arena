@@ -801,6 +801,12 @@ p {
   text-align: center;
 }
 
+.notice-warn {
+  background: #fff8ec;
+  border: 1px solid #f3d7a8;
+  border-radius: 10px;
+}
+
 .question-preview {
   max-height: 420px;
   overflow-y: auto;

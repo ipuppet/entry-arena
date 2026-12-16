@@ -3,6 +3,11 @@ import { computed, ref } from 'vue'
 import api from '../api/client'
 import { notify } from '../notify'
 import { useAuthStore } from '../stores/auth'
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  validateNewPassword,
+} from '../utils/validation'
 
 const auth = useAuthStore()
 
@@ -81,16 +86,9 @@ async function submitPassword() {
     pwError.value = '请输入当前密码'
     return
   }
-  if (new_password.length < 8 || new_password.length > 128) {
-    pwError.value = '新密码长度须为 8–128 个字符'
-    return
-  }
-  if (new_password !== confirm) {
-    pwError.value = '两次输入的新密码不一致'
-    return
-  }
-  if (new_password === current_password) {
-    pwError.value = '新密码不能与当前密码相同'
+  const passwordError = validateNewPassword(new_password, confirm, { current: current_password })
+  if (passwordError) {
+    pwError.value = passwordError
     return
   }
   pwSaving.value = true
@@ -216,15 +214,17 @@ async function submitPassword() {
           />
         </div>
         <div class="form-row">
-          <label class="form-label" for="pw-new">新密码（8–128 个字符）</label>
+          <label class="form-label" for="pw-new">
+            新密码（{{ PASSWORD_MIN_LENGTH }}–{{ PASSWORD_MAX_LENGTH }} 个字符）
+          </label>
           <input
             id="pw-new"
             v-model="pwForm.new_password"
             class="input"
             type="password"
             autocomplete="new-password"
-            minlength="8"
-            maxlength="128"
+            :minlength="PASSWORD_MIN_LENGTH"
+            :maxlength="PASSWORD_MAX_LENGTH"
             required
           />
         </div>
@@ -236,8 +236,8 @@ async function submitPassword() {
             class="input"
             type="password"
             autocomplete="new-password"
-            minlength="8"
-            maxlength="128"
+            :minlength="PASSWORD_MIN_LENGTH"
+            :maxlength="PASSWORD_MAX_LENGTH"
             required
           />
         </div>

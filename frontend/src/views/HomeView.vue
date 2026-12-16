@@ -1,29 +1,17 @@
 <script setup>
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import api from '../api/client'
 import { useAuthStore } from '../stores/auth'
-import { usePracticeStore } from '../stores/practice'
-import {
-  columnsText,
-  formatAccuracy,
-  formatDateTime,
-  formatDuration,
-  formatScore,
-  statusLabel,
-} from '../utils/format'
-import ColumnPicker from '../components/ColumnPicker.vue'
+import { columnsText, formatAccuracy, formatDateTime, formatScore } from '../utils/format'
+import PracticeSessionTable from '../components/PracticeSessionTable.vue'
+import PracticeStartDialog from '../components/PracticeStartDialog.vue'
 
-const router = useRouter()
 const auth = useAuthStore()
-const practice = usePracticeStore()
 
 const loading = ref(true)
 const banks = ref([])
 const stats = ref(null)
-const startingUuid = ref('')
 const pickerBank = ref(null)
-const selectedKeys = ref([])
 
 async function load() {
   loading.value = true
@@ -42,30 +30,11 @@ async function load() {
 }
 
 function openPicker(bank) {
-  if (startingUuid.value) return
   pickerBank.value = bank
-  selectedKeys.value = (bank.columns || []).map((col) => col.key)
 }
 
 function closePicker() {
-  if (startingUuid.value) return
   pickerBank.value = null
-  selectedKeys.value = []
-}
-
-async function confirmPractice() {
-  const bank = pickerBank.value
-  if (!bank || selectedKeys.value.length === 0 || startingUuid.value) return
-  startingUuid.value = bank.uuid
-  try {
-    const sessionUuid = await practice.start(bank.uuid, selectedKeys.value)
-    pickerBank.value = null
-    router.push({ name: 'practice', params: { sessionUuid } })
-  } catch {
-    // toast shown by interceptor
-  } finally {
-    startingUuid.value = ''
-  }
 }
 
 onMounted(load)
@@ -127,12 +96,7 @@ onMounted(load)
             <span v-if="bank.visibility === 'private'" class="tag tag-private">私有</span>
           </div>
           <div class="footer">
-            <button
-              class="btn btn-primary"
-              type="button"
-              :disabled="!!startingUuid"
-              @click="openPicker(bank)"
-            >
+            <button class="btn btn-primary" type="button" @click="openPicker(bank)">
               开始练习
             </button>
             <span class="muted small">更新于 {{ formatDateTime(bank.updated_at) }}</span>
@@ -148,82 +112,10 @@ onMounted(load)
       </div>
       <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="!stats || stats.recent.length === 0" class="empty">还没有练习记录，选择一个题库开始吧。</div>
-      <div v-else class="table-wrap">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>开始时间</th>
-              <th>题库</th>
-              <th>状态</th>
-              <th class="text-right">得分</th>
-              <th class="text-right">正确率</th>
-              <th class="text-right">用时</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in stats.recent" :key="s.uuid">
-              <td class="num small">{{ formatDateTime(s.started_at) }}</td>
-              <td>
-                {{ s.bank_name }}
-                <div v-if="s.competition" class="muted small">比赛：{{ s.competition.title }}</div>
-              </td>
-              <td>
-                <span class="tag" :class="`tag-${s.status}`">{{ statusLabel(s.status) }}</span>
-              </td>
-              <td class="num text-right">{{ s.status === 'finished' ? formatScore(s.score) : '—' }}</td>
-              <td class="num text-right">
-                {{ s.status === 'finished' ? formatAccuracy(s.accuracy) : '—' }}
-              </td>
-              <td class="num text-right">
-                {{ s.status === 'finished' ? formatDuration(s.duration_ms) : '—' }}
-              </td>
-              <td class="text-right">
-                <RouterLink
-                  v-if="s.status === 'in_progress'"
-                  :to="{ name: 'practice', params: { sessionUuid: s.uuid } }"
-                  class="btn btn-sm btn-primary"
-                >
-                  {{ s.competition ? '继续答题' : '继续练习' }}
-                </RouterLink>
-                <RouterLink
-                  v-else
-                  :to="{ name: 'history', query: { open: s.uuid } }"
-                  class="small"
-                >
-                  详情
-                </RouterLink>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <PracticeSessionTable v-else :sessions="stats.recent" compact />
     </div>
 
-    <div v-if="pickerBank" class="modal-backdrop" @click.self="closePicker">
-      <div class="modal" style="max-width: 620px" role="dialog" aria-modal="true" aria-labelledby="practice-column-title">
-        <div class="modal-header">
-          <div>
-            <h2 id="practice-column-title">选择练习列</h2>
-            <p class="muted small">{{ pickerBank.name }} · 默认全选，可取消不需要的列</p>
-          </div>
-          <button class="modal-close" type="button" aria-label="关闭" :disabled="!!startingUuid" @click="closePicker">×</button>
-        </div>
-        <ColumnPicker :columns="pickerBank.columns" v-model="selectedKeys" />
-        <p class="muted small">本次练习只显示并判定勾选的列；完成后的记录会保留本次使用的列快照。</p>
-        <div class="row-actions" style="margin-top: 14px">
-          <button
-            class="btn btn-primary"
-            type="button"
-            :disabled="!selectedKeys.length || !!startingUuid"
-            @click="confirmPractice"
-          >
-            <span v-if="startingUuid === pickerBank.uuid" class="spinner"></span>开始练习
-          </button>
-          <button class="btn btn-ghost" type="button" :disabled="!!startingUuid" @click="closePicker">取消</button>
-        </div>
-      </div>
-    </div>
+    <PracticeStartDialog v-if="pickerBank" :bank="pickerBank" @close="closePicker" />
   </div>
 </template>
 

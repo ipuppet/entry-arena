@@ -13,6 +13,8 @@ import {
   formatFactor,
   formatScore,
   participantStatusLabel,
+  errorHintLabel as formatErrorHintLabel,
+  answerRevisionLabel as formatAnswerRevisionLabel,
 } from '../utils/format'
 
 const route = useRoute()
@@ -74,16 +76,10 @@ const hasActiveAttempt = computed(
 const hasFinishedAttempt = computed(
   () => !!my.value && my.value.status === 'finished' && !!my.value.session_uuid
 )
-const errorHintLabel = computed(() => {
-  const value = comp.value?.show_error_hints
-  if (value === null || value === undefined) return '跟随个人偏好'
-  return value ? '提示错误项' : '不提示错误项'
-})
-const answerRevisionLabel = computed(() => {
-  const value = comp.value?.allow_answer_revision
-  if (value === null || value === undefined) return '跟随个人偏好'
-  return value ? '允许退回修改' : '提交后不可修改'
-})
+const errorHintLabel = computed(() => formatErrorHintLabel(comp.value?.show_error_hints))
+const answerRevisionLabel = computed(() =>
+  formatAnswerRevisionLabel(comp.value?.allow_answer_revision)
+)
 
 function canViewSession(p) {
   if (!p.session_uuid) return false
@@ -521,7 +517,7 @@ onBeforeUnmount(stopRealtime)
         </div>
       </div>
 
-      <div class="threshold-note">
+      <div class="threshold-note notice-warn">
         比赛与练习使用同一套综合评分（满分 100 分）。低于最低录入速度（未加权的字符/分钟）或最低正确率任一阈值，本次比赛最终得分记为 <strong>0 分</strong>，原始分保留供查看。
         <RouterLink to="/scoring">计分说明 →</RouterLink>
       </div>
@@ -707,9 +703,6 @@ onBeforeUnmount(stopRealtime)
 }
 
 .threshold-note {
-  background: #fff8ec;
-  border: 1px solid #f3d7a8;
-  border-radius: 10px;
   padding: 9px 14px;
   font-size: 0.86rem;
   margin-bottom: 14px;

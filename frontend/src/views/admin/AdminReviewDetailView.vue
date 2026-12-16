@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import api from '../../api/client'
 import { notify } from '../../notify'
 import { columnsText, formatDateTime, statusLabel } from '../../utils/format'
+import QuestionPreviewTable from '../../components/QuestionPreviewTable.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -120,22 +121,7 @@ onMounted(load)
         <div class="card-title">题目列表（共 {{ bank.questions?.length || 0 }} 题）</div>
         <div v-if="!bank.questions || bank.questions.length === 0" class="empty">该题库没有题目。</div>
         <div v-else class="question-preview">
-          <table class="table">
-            <thead>
-              <tr>
-                <th style="width: 60px">题号</th>
-                <th v-for="col in bank.columns" :key="col.key">{{ col.header }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="q in bank.questions" :key="q.seq">
-                <td class="num muted">{{ q.seq }}</td>
-                <td v-for="(col, index) in bank.columns" :key="`${q.seq}-${col.key}`" class="review-value">
-                  {{ q.values?.[index] }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <QuestionPreviewTable :columns="bank.columns" :questions="bank.questions" />
         </div>
       </div>
 
@@ -172,12 +158,3 @@ onMounted(load)
     </template>
   </div>
 </template>
-
-<style scoped>
-.review-value {
-  font-family: var(--mono);
-  font-size: 0.86rem;
-  word-break: break-word;
-  max-width: 320px;
-}
-</style>

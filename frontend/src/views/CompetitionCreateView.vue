@@ -3,7 +3,13 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '../api/client'
 import { notify } from '../notify'
-import { columnsText, competitionStatusLabel, formatAccuracy } from '../utils/format'
+import {
+  ANSWER_REVISION_OPTIONS,
+  ERROR_HINT_OPTIONS,
+  columnsText,
+  competitionStatusLabel,
+  formatAccuracy,
+} from '../utils/format'
 import ColumnPicker from '../components/ColumnPicker.vue'
 
 const route = useRoute()
@@ -234,9 +240,9 @@ onMounted(load)
       <div class="form-row">
         <label class="form-label" for="comp-hints">错误项提示</label>
         <select id="comp-hints" v-model="hintMode" class="select" style="max-width: 520px">
-          <option value="inherit">跟随参赛者个人偏好（默认）</option>
-          <option value="true">提示错误项（覆盖个人设置）</option>
-          <option value="false">不提示错误项（覆盖个人设置）</option>
+          <option v-for="opt in ERROR_HINT_OPTIONS" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
         </select>
         <div class="form-hint">
           选择提示时，参赛者提交每行后会立即看到错误项标红；选择不提示时，答题过程中不显示逐项对错颜色，结束后仍可查看完整结果。
@@ -246,9 +252,9 @@ onMounted(load)
       <div class="form-row">
         <label class="form-label" for="comp-revision">退回修改</label>
         <select id="comp-revision" v-model="revisionMode" class="select" style="max-width: 520px">
-          <option value="inherit">跟随参赛者个人偏好（默认）</option>
-          <option value="true">允许退回修改（覆盖个人设置）</option>
-          <option value="false">提交后不可修改（覆盖个人设置）</option>
+          <option v-for="opt in ANSWER_REVISION_OPTIONS" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
         </select>
         <div class="form-hint">
           允许时，参赛者可点击已完成题目的任一输入项返回并重新编辑该行，再提交保存；不允许时每行提交后不能再改。比赛开始后该设置锁定。
@@ -289,7 +295,7 @@ onMounted(load)
         </div>
       </div>
 
-      <div class="threshold-preview">
+      <div class="threshold-preview notice-warn">
         <strong>当前阈值：</strong>
         速度 ≥ {{ Number(minSpeed) || 0 }} 字符/分钟，正确率 ≥
         {{ formatAccuracy(cleanAccuracy()) }}；达到阈值后按综合评分计分，低于任一阈值得分记为 0 分。
@@ -327,9 +333,6 @@ onMounted(load)
 }
 
 .threshold-preview {
-  background: #fff8ec;
-  border: 1px solid #f3d7a8;
-  border-radius: 10px;
   padding: 10px 14px;
   font-size: 0.9rem;
   margin-top: 4px;

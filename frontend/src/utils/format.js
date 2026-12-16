@@ -26,22 +26,6 @@ export function countCharacters(value) {
   return Array.from(String(value ?? '').replace(/\s/g, '')).length
 }
 
-/**
- * Relative weight units per character, mirrored from
- * backend/app/services/scoring.py.  They measure typing difficulty for the
- * weighted speed factor — they are no longer converted into points.
- */
-export function characterWeightUnits(char) {
-  if (!char || /\s/u.test(char)) return 0
-  if (/\p{Nd}/u.test(char)) return 6
-  if (/\p{Ll}/u.test(char)) return 7
-  if (/\p{Lu}/u.test(char)) return 9
-  if (/\p{L}/u.test(char)) return 14
-  if (/\p{P}/u.test(char)) return 6
-  if (/\p{S}/u.test(char)) return 9
-  return 7
-}
-
 /** Format a one-decimal score without trailing zeros (14.1, 3, 0). */
 export function formatScore(value) {
   const n = Number(value || 0)
@@ -97,6 +81,31 @@ export function participantStatusLabel(status) {
 
 export function statusLabel(status) {
   return STATUS_LABELS[status] || status
+}
+
+// Competition-level settings override a participant's personal preference.
+// The `value` strings double as the <option> values in the edit form, while
+// the functions format the resolved boolean (or null = inherit) for display.
+export const ERROR_HINT_OPTIONS = [
+  { value: 'inherit', label: '跟随参赛者个人偏好（默认）' },
+  { value: 'true', label: '提示错误项（覆盖个人设置）' },
+  { value: 'false', label: '不提示错误项（覆盖个人设置）' },
+]
+
+export const ANSWER_REVISION_OPTIONS = [
+  { value: 'inherit', label: '跟随参赛者个人偏好（默认）' },
+  { value: 'true', label: '允许退回修改（覆盖个人设置）' },
+  { value: 'false', label: '提交后不可修改（覆盖个人设置）' },
+]
+
+export function errorHintLabel(value) {
+  if (value === null || value === undefined) return '跟随个人偏好'
+  return value ? '提示错误项' : '不提示错误项'
+}
+
+export function answerRevisionLabel(value) {
+  if (value === null || value === undefined) return '跟随个人偏好'
+  return value ? '允许退回修改' : '提交后不可修改'
 }
 
 export const BANK_STATUS_OPTIONS = [

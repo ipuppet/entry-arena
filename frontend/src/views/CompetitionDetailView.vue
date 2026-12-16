@@ -715,6 +715,10 @@ onBeforeUnmount(stopRealtime)
   font-size: 0.86rem;
 }
 
+.leaderboard th {
+  text-align: center;
+}
+
 .rank-cell {
   font-weight: 700;
   font-size: 1rem;

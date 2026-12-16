@@ -9,8 +9,8 @@ const props = defineProps({
 })
 
 const unfinishedCount = computed(() => {
-  const total = Number(props.result.total_count || 0)
-  const answered = Number(props.result.answered_count || 0)
+  const total = Number(props.result.total_cells || 0)
+  const answered = Number(props.result.scored_cells || 0)
   return Math.max(0, total - answered)
 })
 </script>
@@ -39,7 +39,7 @@ const unfinishedCount = computed(() => {
     <div class="stat-card">
       <div class="label">正确 / 错误或留空 / 未完成</div>
       <div class="value">
-        {{ result.correct_count }} / {{ result.wrong_count }} / {{ unfinishedCount }}
+        {{ result.correct_cells }} / {{ result.wrong_cells }} / {{ unfinishedCount }}
       </div>
     </div>
   </div>

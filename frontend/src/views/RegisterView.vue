@@ -15,7 +15,7 @@ const username = ref('')
 const nickname = ref('')
 const branch = ref('')
 const password = ref('')
-const confirm = ref('')
+const confirmPassword = ref('')
 const error = ref('')
 const submitting = ref(false)
 
@@ -30,7 +30,7 @@ async function submit() {
     error.value = '请填写昵称和支行'
     return
   }
-  const passwordError = validateNewPassword(password.value, confirm.value)
+  const passwordError = validateNewPassword(password.value, confirmPassword.value)
   if (passwordError) {
     error.value = passwordError
     return
@@ -98,7 +98,7 @@ async function submit() {
           <label class="form-label" for="reg-confirm">确认密码</label>
           <input
             id="reg-confirm"
-            v-model="confirm"
+            v-model="confirmPassword"
             type="password"
             class="input"
             autocomplete="new-password"

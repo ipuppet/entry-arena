@@ -5,9 +5,10 @@ import api, { websocketUrl } from '../api/client'
 import { notify } from '../notify'
 import { useAuthStore } from '../stores/auth'
 import {
-  columnsText,
+  columnsLabel,
   competitionStatusLabel,
   formatAccuracy,
+  formatCountdown,
   formatDateTime,
   formatDuration,
   formatFactor,
@@ -23,13 +24,16 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const comp = ref(null)
-const loading = ref(true)
-const busy = ref('')
+const isLoading = ref(true)
+const busyAction = ref('')
 const realtimeState = ref('connecting')
 let socket = null
 let reconnectTimer = null
 let realtimeStopped = true
 let reconnectAttempts = 0
+let clockTimer = null
+let deadlineRefreshTimer = null
+const nowMs = ref(Date.now())
 
 const uuid = computed(() => route.params.uuid)
 const my = computed(() => comp.value?.my_participant || null)
@@ -43,6 +47,38 @@ const canDelete = computed(
 const canEdit = computed(
   () => isCreator.value && (comp.value.status === 'draft' || comp.value.status === 'open')
 )
+const countdownConfigured = computed(() => Number(comp.value?.countdown_seconds || 0) > 0)
+const countdownSecondsLeft = computed(() => {
+  if (!comp.value || !countdownConfigured.value) return null
+  if (comp.value.status === 'running' && comp.value.deadline_at) {
+    return Math.max(0, Math.ceil((Date.parse(comp.value.deadline_at) - nowMs.value) / 1000))
+  }
+  if (comp.value.status === 'finished') return 0
+  return Number(comp.value.countdown_seconds)
+})
+const countdownText = computed(() => {
+  if (!countdownConfigured.value) return '不限时'
+  const total = Number(comp.value?.countdown_seconds || 0)
+  const left = countdownSecondsLeft.value
+  if (comp.value?.status === 'running' && left !== null) {
+    return left > 0 ? `剩余 ${formatDuration(left * 1000)}` : '倒计时结束，正在结算…'
+  }
+  if (comp.value?.status === 'finished') return `限时 ${formatCountdown(total)}（已结束）`
+  if (comp.value?.status === 'open') return `限时 ${formatCountdown(total)}（开始后倒计时）`
+  return `限时 ${formatCountdown(total)}`
+})
+const isCountdownUrgent = computed(
+  () => comp.value?.status === 'running' && countdownSecondsLeft.value !== null && countdownSecondsLeft.value <= 30
+)
+
+function startClock() {
+  if (clockTimer) window.clearInterval(clockTimer)
+  nowMs.value = Date.now()
+  clockTimer = window.setInterval(() => {
+    nowMs.value = Date.now()
+  }, 250)
+}
+
 const realtimeLabel = computed(
   () =>
     ({
@@ -88,7 +124,7 @@ function canViewSession(p) {
 }
 
 async function load(showSpinner = true) {
-  if (showSpinner) loading.value = true
+  if (showSpinner) isLoading.value = true
   try {
     const { data } = await api.get(`/competitions/${uuid.value}`, { silent: !showSpinner })
     comp.value = data.competition
@@ -96,7 +132,7 @@ async function load(showSpinner = true) {
     // A deleted competition is no longer readable; surface the empty state.
     if (error.response?.status === 404) comp.value = null
   } finally {
-    loading.value = false
+    isLoading.value = false
   }
 }
 
@@ -163,10 +199,10 @@ function openRealtime() {
     }
     if (message.type === 'competition' && message.competition) {
       comp.value = message.competition
-      loading.value = false
+      isLoading.value = false
     } else if (message.type === 'competition_removed') {
       comp.value = null
-      loading.value = false
+      isLoading.value = false
       stopRealtime()
     }
   }
@@ -188,10 +224,10 @@ function startRealtime() {
 }
 
 async function runLifecycle(action) {
-  if (busy.value) return
+  if (busyAction.value) return
   const messages = {
     publish: {
-      confirm:
+      message:
         comp.value?.visibility === 'private'
           ? '发布后私有比赛不会出现在未参加者的列表，用户（包括创建者）需凭邀请码主动加入。创建者默认不参赛。确定发布吗？'
           : '发布后公开比赛会显示在列表中，用户（包括创建者）无需邀请码即可直接加入。创建者默认不参赛。确定发布吗？',
@@ -200,24 +236,24 @@ async function runLifecycle(action) {
       ok: '比赛已发布',
     },
     start: {
-      confirm: '开始后参赛者即可答题，比赛设置不能再修改，也不能再加入。确定开始吗？',
+      message: '开始后参赛者即可答题，比赛设置不能再修改，也不能再加入。确定开始吗？',
       title: '开始比赛',
       confirmText: '开始比赛',
       ok: '比赛已开始',
     },
     finish: {
-      confirm: '结束后所有尚未提交的答题将记为未完成。确定结束比赛吗？',
+      message: '结束后所有尚未提交的答题将记为未完成。确定结束比赛吗？',
       title: '结束比赛',
       confirmText: '结束比赛',
       ok: '比赛已结束',
     },
   }[action]
-  const confirmed = await confirmAction(messages.confirm, {
+  const confirmed = await confirmAction(messages.message, {
     title: messages.title,
     confirmText: messages.confirmText,
   })
   if (!confirmed) return
-  busy.value = action
+  busyAction.value = action
   try {
     const { data } = await api.post(`/competitions/${uuid.value}/${action}`)
     comp.value = data.competition
@@ -226,26 +262,26 @@ async function runLifecycle(action) {
     // toast shown by interceptor; refresh in case state changed elsewhere
     await load(false)
   } finally {
-    busy.value = ''
+    busyAction.value = ''
   }
 }
 
 async function startAttempt() {
-  if (busy.value) return
-  busy.value = 'attempt'
+  if (busyAction.value) return
+  busyAction.value = 'attempt'
   try {
     const { data } = await api.post(`/competitions/${uuid.value}/sessions`)
-    router.push({ name: 'practice', params: { sessionUuid: data.session.uuid } })
+    router.push({ name: 'practice-session', params: { sessionUuid: data.session.uuid } })
   } catch {
     await load(false)
   } finally {
-    busy.value = ''
+    busyAction.value = ''
   }
 }
 
-async function joinCompetition() {
-  if (busy.value || !comp.value?.join_code) return
-  busy.value = 'join'
+async function joinByCode() {
+  if (busyAction.value || !comp.value?.join_code) return
+  busyAction.value = 'join'
   try {
     const { data } = await api.post('/competitions/join', { code: comp.value.join_code })
     comp.value = data.competition
@@ -253,13 +289,13 @@ async function joinCompetition() {
   } catch {
     await load(false)
   } finally {
-    busy.value = ''
+    busyAction.value = ''
   }
 }
 
-async function joinPublicCompetition() {
-  if (busy.value || !comp.value) return
-  busy.value = 'join'
+async function joinPublic() {
+  if (busyAction.value || !comp.value) return
+  busyAction.value = 'join'
   try {
     const { data } = await api.post(`/competitions/${uuid.value}/join`)
     comp.value = data.competition
@@ -267,24 +303,24 @@ async function joinPublicCompetition() {
   } catch {
     await load(false)
   } finally {
-    busy.value = ''
+    busyAction.value = ''
   }
 }
 
 function continueAttempt() {
   if (my.value?.session_uuid) {
-    router.push({ name: 'practice', params: { sessionUuid: my.value.session_uuid } })
+    router.push({ name: 'practice-session', params: { sessionUuid: my.value.session_uuid } })
   }
 }
 
-async function removeCompetition() {
-  if (busy.value) return
+async function deleteCompetition() {
+  if (busyAction.value) return
   const confirmed = await confirmAction(
     `确定删除比赛「${comp.value.title}」吗？参赛者的练习历史会保留，但排行榜将不再可见。`,
     { title: '删除比赛', confirmText: '删除', danger: true }
   )
   if (!confirmed) return
-  busy.value = 'delete'
+  busyAction.value = 'delete'
   try {
     await api.delete(`/competitions/${uuid.value}`)
     notify('比赛已删除', 'success')
@@ -292,7 +328,7 @@ async function removeCompetition() {
   } catch {
     // toast shown by interceptor
   } finally {
-    busy.value = ''
+    busyAction.value = ''
   }
 }
 
@@ -308,12 +344,13 @@ async function copyJoinCode() {
 async function reload() {
   stopRealtime()
   comp.value = null
-  loading.value = true
+  isLoading.value = true
   await load()
   if (comp.value) startRealtime()
 }
 
 onMounted(async () => {
+  startClock()
   await load()
   if (comp.value) startRealtime()
 })
@@ -325,12 +362,31 @@ watch(
   }
 )
 
-onBeforeUnmount(stopRealtime)
+watch(countdownSecondsLeft, (left) => {
+  if (
+    left === 0 &&
+    comp.value?.status === 'running' &&
+    !deadlineRefreshTimer
+  ) {
+    // The websocket normally delivers the finished snapshot; this REST
+    // refresh is a fallback for a disconnected socket.
+    deadlineRefreshTimer = window.setTimeout(async () => {
+      deadlineRefreshTimer = null
+      if (comp.value?.status === 'running') await load(false)
+    }, 3000)
+  }
+})
+
+onBeforeUnmount(() => {
+  stopRealtime()
+  if (clockTimer) window.clearInterval(clockTimer)
+  if (deadlineRefreshTimer) window.clearTimeout(deadlineRefreshTimer)
+})
 </script>
 
 <template>
   <div>
-    <div v-if="loading && !comp" class="card loading-block"><span class="spinner"></span>加载比赛…</div>
+    <div v-if="isLoading && !comp" class="card loading-block"><span class="spinner"></span>加载比赛…</div>
 
     <div v-else-if="!comp" class="card">
       <h2>比赛不存在</h2>
@@ -363,17 +419,17 @@ onBeforeUnmount(stopRealtime)
             class="btn"
             :class="a.cls"
             type="button"
-            :disabled="!!busy"
+            :disabled="!!busyAction"
             @click="runLifecycle(a.type)"
           >
-            <span v-if="busy === a.type" class="spinner"></span>{{ a.label }}
+            <span v-if="busyAction === a.type" class="spinner"></span>{{ a.label }}
           </button>
           <button
             v-if="canDelete"
             class="btn btn-ghost danger-text"
             type="button"
-            :disabled="!!busy"
-            @click="removeCompetition"
+            :disabled="!!busyAction"
+            @click="deleteCompetition"
           >
             删除比赛
           </button>
@@ -407,6 +463,9 @@ onBeforeUnmount(stopRealtime)
           <template v-else-if="comp.status === 'running'">
             <strong>比赛进行中。</strong>
             每位参赛者只能开始一次答题；创建者结束后，尚未提交的答题将记为未完成。
+            <template v-if="countdownConfigured">
+              本场倒计时：<strong class="countdown-inline" :class="{ urgent: isCountdownUrgent }">{{ countdownText }}</strong>，归零时系统会自动强制提交所有进行中的答题并结束比赛。
+            </template>
           </template>
           <template v-else>
             <strong>比赛已结束。</strong>
@@ -428,19 +487,19 @@ onBeforeUnmount(stopRealtime)
               v-if="comp.visibility === 'public'"
               class="btn btn-primary"
               type="button"
-              :disabled="!!busy"
-              @click="joinPublicCompetition"
+              :disabled="!!busyAction"
+              @click="joinPublic"
             >
-              <span v-if="busy === 'join'" class="spinner"></span>直接加入比赛
+              <span v-if="busyAction === 'join'" class="spinner"></span>直接加入比赛
             </button>
             <button
               v-else-if="comp.join_code"
               class="btn btn-primary"
               type="button"
-              :disabled="!!busy"
-              @click="joinCompetition"
+              :disabled="!!busyAction"
+              @click="joinByCode"
             >
-              <span v-if="busy === 'join'" class="spinner"></span>以参赛者身份加入
+              <span v-if="busyAction === 'join'" class="spinner"></span>以参赛者身份加入
             </button>
             <RouterLink v-else class="btn btn-primary" :to="{ name: 'competitions' }">
               使用邀请码加入
@@ -457,10 +516,10 @@ onBeforeUnmount(stopRealtime)
             v-if="canAttempt"
             class="btn btn-primary btn-lg"
             type="button"
-            :disabled="!!busy"
+            :disabled="!!busyAction"
             @click="startAttempt"
           >
-            <span v-if="busy === 'attempt'" class="spinner"></span>开始答题
+            <span v-if="busyAction === 'attempt'" class="spinner"></span>开始答题
           </button>
           <button
             v-if="hasActiveAttempt"
@@ -473,7 +532,7 @@ onBeforeUnmount(stopRealtime)
           <RouterLink
             v-if="comp.status !== 'running' && hasFinishedAttempt"
             class="btn btn-primary btn-lg"
-            :to="{ name: 'practice', params: { sessionUuid: my.session_uuid } }"
+            :to="{ name: 'practice-session', params: { sessionUuid: my.session_uuid } }"
           >
             查看我的答题
           </RouterLink>
@@ -497,13 +556,20 @@ onBeforeUnmount(stopRealtime)
           <div class="info-value">{{ formatAccuracy(comp.min_accuracy) }}</div>
         </div>
         <div class="card info-card">
+          <div class="info-label">倒计时</div>
+          <div class="info-value small-value" :class="{ 'countdown-urgent': isCountdownUrgent }">{{ countdownText }}</div>
+          <div class="muted small">
+            {{ countdownConfigured ? '归零后自动强制提交并结束比赛' : '未设置时限，由创建者手动结束' }}
+          </div>
+        </div>
+        <div class="card info-card">
           <div class="info-label">套题</div>
           <div class="info-value small-value">{{ comp.bank_name }}</div>
           <div v-if="comp.bank" class="muted small">共 {{ comp.bank.question_count }} 题</div>
         </div>
         <div class="card info-card">
           <div class="info-label">比赛使用列</div>
-          <div class="info-value small-value">{{ columnsText(comp.columns) }}</div>
+          <div class="info-value small-value">{{ columnsLabel(comp.columns) }}</div>
           <div class="muted small">共 {{ comp.columns?.length || 0 }} 列</div>
         </div>
         <div class="card info-card">
@@ -538,6 +604,7 @@ onBeforeUnmount(stopRealtime)
         <div class="timeline">
           <span>创建：{{ formatDateTime(comp.created_at) }}</span>
           <span>开始：{{ formatDateTime(comp.started_at) }}</span>
+          <span v-if="comp.deadline_at">倒计时截止：{{ formatDateTime(comp.deadline_at) }}</span>
           <span>结束：{{ formatDateTime(comp.finished_at) }}</span>
         </div>
       </div>
@@ -600,7 +667,7 @@ onBeforeUnmount(stopRealtime)
                     {{ formatAccuracy(p.accuracy) }}
                     <div class="muted small">准确系数 {{ formatFactor(p.accuracy_factor) }}</div>
                   </td>
-                  <td class="num text-right">{{ p.correct_count }} / {{ p.answered_count }} / {{ p.total_count }}</td>
+                  <td class="num text-right">{{ p.correct_cells }} / {{ p.scored_cells }} / {{ p.total_cells }}</td>
                   <td class="num text-right">{{ formatDuration(p.duration_ms) }}</td>
                 </template>
                 <template v-else>
@@ -615,7 +682,7 @@ onBeforeUnmount(stopRealtime)
                   <RouterLink
                     v-if="p.status === 'finished' && canViewSession(p)"
                     class="btn btn-sm"
-                    :to="{ name: 'practice', params: { sessionUuid: p.session_uuid } }"
+                    :to="{ name: 'practice-session', params: { sessionUuid: p.session_uuid } }"
                   >
                     查看答题
                   </RouterLink>
@@ -757,5 +824,15 @@ onBeforeUnmount(stopRealtime)
 
 .live-reconnecting {
   color: #b7791f;
+}
+
+.countdown-inline {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.countdown-urgent,
+.countdown-inline.urgent {
+  color: var(--danger);
 }
 </style>

@@ -36,20 +36,16 @@ class ApiError(Exception):
     """A business / validation error rendered as JSON."""
 
     def __init__(
-        self, code: str, message: str, status: int = 400, details=None, retry_after=None
+        self, code: str, message: str, status: int = 400, retry_after=None
     ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
-        self.details = details
         self.retry_after = retry_after
 
     def to_dict(self):
-        body = {"error": {"code": self.code, "message": self.message}}
-        if self.details is not None:
-            body["error"]["details"] = self.details
-        return body
+        return {"error": {"code": self.code, "message": self.message}}
 
 
 def json_body() -> dict:
@@ -76,7 +72,7 @@ def _reject_non_finite(value) -> None:
             _reject_non_finite(item)
 
 
-def get_pagination():
+def parse_pagination():
     """Parse `page` / `page_size`, clamped to the documented limits."""
     try:
         page = int(request.args.get("page", 1))
@@ -131,13 +127,6 @@ MAX_BANK_COLUMNS = 12
 MAX_COLUMN_HEADER_LENGTH = 20
 MAX_QUESTION_VALUE_LENGTH = 120
 COLUMN_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
-
-
-def field(data: dict, key: str) -> str:
-    value = data.get(key)
-    if not isinstance(value, str):
-        raise ApiError("VALIDATION_ERROR", f"缺少字段 {key}", 400)
-    return value
 
 
 def clean_text(value, name: str, min_len: int, max_len: int) -> str:

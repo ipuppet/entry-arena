@@ -13,12 +13,12 @@ const auth = useAuthStore()
 
 const nickname = ref(auth.user?.nickname || '')
 const branch = ref(auth.user?.branch || '')
-const saving = ref(false)
+const submitting = ref(false)
 
 const nicknameLength = computed(() => Array.from(nickname.value.trim()).length)
 const branchLength = computed(() => Array.from(branch.value.trim()).length)
 
-const validation = computed(() => {
+const validationMessage = computed(() => {
   if (nicknameLength.value < 1) return '请填写昵称'
   if (nicknameLength.value > 32) return '昵称不能超过 32 个字符'
   if (branchLength.value < 1) return '请填写支行'
@@ -27,12 +27,12 @@ const validation = computed(() => {
 })
 
 async function save() {
-  if (saving.value) return
-  if (validation.value) {
-    notify(validation.value, 'error')
+  if (submitting.value) return
+  if (validationMessage.value) {
+    notify(validationMessage.value, 'error')
     return
   }
-  saving.value = true
+  submitting.value = true
   try {
     await auth.updateProfile({
       nickname: nickname.value.trim(),
@@ -44,19 +44,18 @@ async function save() {
   } catch {
     // toast shown by interceptor
   } finally {
-    saving.value = false
+    submitting.value = false
   }
 }
 
 // ---------------- 偏好设置 ----------------
 
-const prefsSaving = ref(false)
 const prefShowErrorHints = ref(auth.user?.show_error_hints !== false)
 const prefAllowRevision = ref(auth.user?.allow_answer_revision !== false)
 
 async function savePreferences() {
-  if (prefsSaving.value) return
-  prefsSaving.value = true
+  if (submitting.value) return
+  submitting.value = true
   try {
     await auth.updatePreferences({
       show_error_hints: prefShowErrorHints.value,
@@ -68,42 +67,41 @@ async function savePreferences() {
   } catch {
     // toast shown by interceptor; keep the form as-is
   } finally {
-    prefsSaving.value = false
+    submitting.value = false
   }
 }
 
 // ---------------- 修改密码 ----------------
 
-const pwSaving = ref(false)
 const pwError = ref('')
-const pwForm = ref({ current_password: '', new_password: '', confirm: '' })
+const pwForm = ref({ current_password: '', new_password: '', confirmPassword: '' })
 
 async function submitPassword() {
-  if (pwSaving.value) return
+  if (submitting.value) return
   pwError.value = ''
-  const { current_password, new_password, confirm } = pwForm.value
+  const { current_password, new_password, confirmPassword } = pwForm.value
   if (!current_password) {
     pwError.value = '请输入当前密码'
     return
   }
-  const passwordError = validateNewPassword(new_password, confirm, { current: current_password })
+  const passwordError = validateNewPassword(new_password, confirmPassword, { current: current_password })
   if (passwordError) {
     pwError.value = passwordError
     return
   }
-  pwSaving.value = true
+  submitting.value = true
   try {
     await api.post(
       '/auth/change-password',
       { current_password, new_password },
       { silent: true }
     )
-    pwForm.value = { current_password: '', new_password: '', confirm: '' }
+    pwForm.value = { current_password: '', new_password: '', confirmPassword: '' }
     notify('密码已修改，下次请使用新密码登录', 'success')
   } catch (err) {
     pwError.value = err.apiMessage || '修改密码失败，请稍后重试'
   } finally {
-    pwSaving.value = false
+    submitting.value = false
   }
 }
 </script>
@@ -159,11 +157,11 @@ async function submitPassword() {
         <div class="form-hint">{{ branchLength }} / 64</div>
       </div>
 
-      <p v-if="validation" class="form-error">{{ validation }}</p>
+      <p v-if="validationMessage" class="form-error">{{ validationMessage }}</p>
 
       <div class="row-actions" style="margin-top: 16px">
-        <button class="btn btn-primary" type="button" :disabled="saving || !!validation" @click="save">
-          <span v-if="saving" class="spinner"></span>保存
+        <button class="btn btn-primary" type="button" :disabled="submitting || !!validationMessage" @click="save">
+          <span v-if="submitting" class="spinner"></span>保存
         </button>
         <RouterLink class="btn btn-ghost" to="/">返回</RouterLink>
       </div>
@@ -191,8 +189,8 @@ async function submitPassword() {
           以上偏好用于普通练习和未单独设置对应选项的比赛。比赛创建者设置了比赛级选项时，将以比赛设置为准。
         </p>
         <div class="actions" style="margin-top: 16px">
-          <button class="btn btn-primary" type="submit" :disabled="prefsSaving">
-            <span v-if="prefsSaving" class="spinner"></span>保存偏好
+          <button class="btn btn-primary" type="submit" :disabled="submitting">
+            <span v-if="submitting" class="spinner"></span>保存偏好
           </button>
         </div>
       </form>
@@ -232,7 +230,7 @@ async function submitPassword() {
           <label class="form-label" for="pw-confirm">确认新密码</label>
           <input
             id="pw-confirm"
-            v-model="pwForm.confirm"
+            v-model="pwForm.confirmPassword"
             class="input"
             type="password"
             autocomplete="new-password"
@@ -243,8 +241,8 @@ async function submitPassword() {
         </div>
         <p v-if="pwError" class="form-error">{{ pwError }}</p>
         <div class="actions" style="margin-top: 16px">
-          <button class="btn btn-primary" type="submit" :disabled="pwSaving">
-            <span v-if="pwSaving" class="spinner"></span>保存新密码
+          <button class="btn btn-primary" type="submit" :disabled="submitting">
+            <span v-if="submitting" class="spinner"></span>保存新密码
           </button>
         </div>
       </form>

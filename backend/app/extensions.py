@@ -55,8 +55,8 @@ def _load_user(user_id: str):
 def _set_sqlite_pragmas(dbapi_connection, connection_record):  # pragma: no cover - trivial
     """Enable foreign keys and WAL for every SQLite connection.
 
-    WAL is what the plan asks for; foreign keys are off by default in SQLite
-    and several `ON DELETE` rules depend on them.
+    Foreign keys are off by default in SQLite and several `ON DELETE` rules
+    depend on them; WAL improves concurrent read/write behaviour.
     """
     if isinstance(dbapi_connection, sqlite3.Connection):
         cursor = dbapi_connection.cursor()

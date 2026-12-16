@@ -19,21 +19,24 @@ import math
 import secrets
 import threading
 from contextlib import contextmanager
+from datetime import timedelta
 
 from flask import current_app
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
+from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.exc import ObjectDeletedError
 
 from app.extensions import db
 from app.models.bank import QuestionBank
 from app.models.competition import Competition, CompetitionParticipant
-from app.models.practice import PracticeSession
+from app.models.practice import AnswerSession
 from app.models.user import User
 from app.services import bank_service, practice_service
 from app.utils import ApiError, clean_text, paginated, resolve_columns, utcnow
 
 MAX_SPEED_CPM = 30000
+MAX_COUNTDOWN_SECONDS = 24 * 60 * 60
 JOIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 JOIN_CODE_LENGTH = 8
 
@@ -95,6 +98,19 @@ def _clean_min_accuracy(value) -> float:
     return round(value, 4)
 
 
+def _clean_countdown_seconds(value) -> int:
+    """0 disables the countdown; otherwise whole seconds from ``started_at``."""
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ApiError("VALIDATION_ERROR", "倒计时必须是整数秒", 400)
+    if value < 0 or value > MAX_COUNTDOWN_SECONDS:
+        raise ApiError(
+            "VALIDATION_ERROR", f"倒计时必须在 0–{MAX_COUNTDOWN_SECONDS} 秒之间", 400
+        )
+    return value
+
+
 def _clean_visibility(value) -> str:
     if value not in ("public", "private"):
         raise ApiError("VALIDATION_ERROR", "visibility 只能是 public 或 private", 400)
@@ -110,25 +126,12 @@ def _clean_join_code(value) -> str:
     return code
 
 
-def _clean_show_error_hints(value):
+def _clean_optional_bool(value, name: str):
     """None follows each participant's preference; bool is a room override."""
     if value is None:
         return None
     if not isinstance(value, bool):
-        raise ApiError(
-            "VALIDATION_ERROR", "show_error_hints 必须是布尔值或 null", 400
-        )
-    return value
-
-
-def _clean_allow_answer_revision(value):
-    """None follows each participant's preference; bool is a room override."""
-    if value is None:
-        return None
-    if not isinstance(value, bool):
-        raise ApiError(
-            "VALIDATION_ERROR", "allow_answer_revision 必须是布尔值或 null", 400
-        )
+        raise ApiError("VALIDATION_ERROR", f"{name} 必须是布尔值或 null", 400)
     return value
 
 
@@ -141,13 +144,20 @@ def _generate_join_code() -> str:
     raise RuntimeError("无法生成唯一邀请码")  # pragma: no cover
 
 
-def _get_bank(uuid):
+def _deadline_grace_seconds() -> float:
+    try:
+        return max(0.0, float(current_app.config.get("COMPETITION_DEADLINE_GRACE_SECONDS", 2)))
+    except (TypeError, ValueError):
+        return 2.0
+
+
+def _find_bank_by_uuid(uuid):
     if not isinstance(uuid, str) or not uuid:
         return None
-    return bank_service.get_bank_by_uuid(uuid)
+    return bank_service.find_bank_by_uuid(uuid)
 
 
-def _eligible_set(bank) -> QuestionBank:
+def _require_eligible_set(bank) -> QuestionBank:
     if bank is None or not bank.is_competition_set or not bank_service.is_available(bank):
         raise ApiError("BANK_NOT_AVAILABLE", "所选套题不可用或未被管理员指定为比赛套题", 409)
     return bank
@@ -169,7 +179,7 @@ def _resolve_comp_columns(comp: Competition) -> list[dict]:
         raise
 
 
-def get_competition_by_uuid(uuid: str) -> Competition | None:
+def find_competition_by_uuid(uuid: str) -> Competition | None:
     if not isinstance(uuid, str) or not uuid:
         return None
     return db.session.scalar(select(Competition).where(Competition.uuid == uuid))
@@ -181,8 +191,8 @@ def can_view_competition(comp: Competition, user: User) -> bool:
     return comp.status != "draft"
 
 
-def get_visible_competition(uuid: str, user: User) -> Competition:
-    comp = get_competition_by_uuid(uuid)
+def require_visible_competition(uuid: str, user: User) -> Competition:
+    comp = find_competition_by_uuid(uuid)
     if comp is None or not can_view_competition(comp, user):
         raise ApiError("COMPETITION_NOT_FOUND", "比赛不存在", 404)
     return comp
@@ -207,7 +217,7 @@ def _find_participant(comp: Competition, user: User) -> CompetitionParticipant |
     )
 
 
-def _ensure_participant(comp: Competition, user: User) -> CompetitionParticipant:
+def _get_or_create_participant(comp: Competition, user: User) -> CompetitionParticipant:
     participant = _find_participant(comp, user)
     if participant is None:
         try:
@@ -232,7 +242,19 @@ def _ensure_participant(comp: Competition, user: User) -> CompetitionParticipant
 
 def leaderboard(comp: Competition) -> list[dict]:
     """Ranked finishers first (score desc, speed desc, accuracy desc, time asc)."""
-    participants = list(comp.participants)
+    # Eager-load each participant's user in one extra query: to_dict(
+    # include_user=True) below would otherwise emit one SELECT per row.
+    participants = list(
+        db.session.scalars(
+            select(CompetitionParticipant)
+            .where(CompetitionParticipant.competition_id == comp.id)
+            .options(
+                selectinload(CompetitionParticipant.user),
+                selectinload(CompetitionParticipant.session),
+            )
+            .order_by(CompetitionParticipant.id)
+        )
+    )
     finished = [p for p in participants if p.status == "finished"]
     finished.sort(
         key=lambda p: (
@@ -254,7 +276,7 @@ def leaderboard(comp: Competition) -> list[dict]:
     return rows
 
 
-def detail_for(comp: Competition, user: User) -> dict:
+def competition_detail_for(comp: Competition, user: User) -> dict:
     can_see_code = user.is_admin or comp.creator_id == user.id
     data = comp.to_dict(include_bank=True, include_join_code=can_see_code)
     participant = _find_participant(comp, user)
@@ -296,21 +318,38 @@ def list_competitions(user: User, scope: str, page: int, page_size: int) -> dict
                 )
             )
     stmt = stmt.order_by(Competition.created_at.desc(), Competition.id.desc())
+    # to_dict() serializes the creator for every row; selectin-load them all
+    # in one query instead of one SELECT per competition.
+    stmt = stmt.options(selectinload(Competition.creator))
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.session.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
+    # Fetch the viewer's participant row for the whole page in one query
+    # instead of calling _find_participant once per competition (N+1).
+    participant_by_competition: dict[int, CompetitionParticipant] = {}
+    competition_ids = [comp.id for comp in rows]
+    if competition_ids:
+        mine = db.session.scalars(
+            select(CompetitionParticipant).where(
+                CompetitionParticipant.competition_id.in_(competition_ids),
+                CompetitionParticipant.user_id == user.id,
+            ).options(selectinload(CompetitionParticipant.session))
+        ).all()
+        participant_by_competition = {
+            participant.competition_id: participant for participant in mine
+        }
     items = []
     for comp in rows:
         item = comp.to_dict(
             include_join_code=user.is_admin or comp.creator_id == user.id
         )
-        participant = _find_participant(comp, user)
+        participant = participant_by_competition.get(comp.id)
         item["is_creator"] = comp.creator_id == user.id
         item["my_participant"] = participant.to_dict() if participant else None
         items.append(item)
     return paginated(items, page, page_size, total)
 
 
-def list_sets() -> list[dict]:
+def list_competition_set_banks() -> list[dict]:
     return bank_service.list_competition_sets()
 
 
@@ -330,7 +369,7 @@ def _create_competition_locked(user: User, data: dict) -> Competition:
     ) or 0
     if current >= quota:
         raise ApiError("QUOTA_EXCEEDED", f"每位用户最多创建 {quota} 场比赛", 429)
-    bank = _eligible_set(_get_bank(data.get("bank_uuid")))
+    bank = _require_eligible_set(_find_bank_by_uuid(data.get("bank_uuid")))
     columns = resolve_columns(bank.columns, data.get("column_keys"))
     comp = Competition(
         title=_clean_title(data.get("title")),
@@ -344,10 +383,13 @@ def _create_competition_locked(user: User, data: dict) -> Competition:
         columns=columns,
         min_speed_cpm=_clean_min_speed(data.get("min_speed_cpm")),
         min_accuracy=_clean_min_accuracy(data.get("min_accuracy")),
-        show_error_hints=_clean_show_error_hints(data.get("show_error_hints")),
-        allow_answer_revision=_clean_allow_answer_revision(
-            data.get("allow_answer_revision")
+        show_error_hints=_clean_optional_bool(
+            data.get("show_error_hints"), "show_error_hints"
         ),
+        allow_answer_revision=_clean_optional_bool(
+            data.get("allow_answer_revision"), "allow_answer_revision"
+        ),
+        countdown_seconds=_clean_countdown_seconds(data.get("countdown_seconds")),
         updated_at=utcnow(),
     )
     db.session.add(comp)
@@ -376,21 +418,25 @@ def _update_competition_locked(comp: Competition, user: User, data: dict) -> Com
     if "min_accuracy" in data:
         comp.min_accuracy = _clean_min_accuracy(data["min_accuracy"])
     if "show_error_hints" in data:
-        comp.show_error_hints = _clean_show_error_hints(data["show_error_hints"])
-    if "allow_answer_revision" in data:
-        comp.allow_answer_revision = _clean_allow_answer_revision(
-            data["allow_answer_revision"]
+        comp.show_error_hints = _clean_optional_bool(
+            data["show_error_hints"], "show_error_hints"
         )
+    if "allow_answer_revision" in data:
+        comp.allow_answer_revision = _clean_optional_bool(
+            data["allow_answer_revision"], "allow_answer_revision"
+        )
+    if "countdown_seconds" in data:
+        comp.countdown_seconds = _clean_countdown_seconds(data["countdown_seconds"])
     bank_changed = False
     if "bank_uuid" in data:
-        bank = _eligible_set(_get_bank(data["bank_uuid"]))
+        bank = _require_eligible_set(_find_bank_by_uuid(data["bank_uuid"]))
         bank_changed = bank.id != comp.bank_id
         comp.bank_id = bank.id
         comp.bank_name = bank.name
     if comp.bank_id is None:
         raise ApiError("BANK_NOT_AVAILABLE", "请选择一个可用的比赛套题", 409)
     if bank_changed or "column_keys" in data:
-        bank = _eligible_set(comp.bank)
+        bank = _require_eligible_set(comp.bank)
         comp.columns = resolve_columns(bank.columns, data.get("column_keys"))
     comp.updated_at = utcnow()
     db.session.commit()
@@ -409,8 +455,8 @@ def _delete_competition_locked(comp: Competition, user: User) -> None:
         raise ApiError("COMPETITION_LOCKED", "比赛进行中，不能删除", 409)
     # Keep participants' practice history: detach sessions before deleting.
     db.session.execute(
-        PracticeSession.__table__.update()
-        .where(PracticeSession.competition_id == comp.id)
+        AnswerSession.__table__.update()
+        .where(AnswerSession.competition_id == comp.id)
         .values(competition_id=None)
     )
     db.session.delete(comp)
@@ -427,7 +473,7 @@ def _publish_competition_locked(comp: Competition, user: User) -> Competition:
     _require_creator(comp, user)
     if comp.status != "draft":
         raise ApiError("INVALID_STATUS", "只有草稿状态的比赛可以发布", 409)
-    _eligible_set(comp.bank)
+    _require_eligible_set(comp.bank)
     comp.columns = _resolve_comp_columns(comp)
     comp.status = "open"
     comp.updated_at = utcnow()
@@ -446,7 +492,7 @@ def _join_competition_locked(comp: Competition, user: User) -> CompetitionPartic
     if comp.status != "open":
         raise ApiError("COMPETITION_NOT_OPEN", "比赛当前不接受加入", 409)
     try:
-        participant = _ensure_participant(comp, user)
+        participant = _get_or_create_participant(comp, user)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -466,15 +512,14 @@ def join_public_competition(comp: Competition, user: User) -> CompetitionPartici
         return _join_competition_locked(comp, user)
 
 
-def join_by_code(user: User, code) -> Competition:
+def join_competition_by_code(user: User, code) -> CompetitionParticipant:
     join_code = _clean_join_code(code)
     comp = db.session.scalar(select(Competition).where(Competition.join_code == join_code))
     if comp is None or not can_view_competition(comp, user):
         raise ApiError("COMPETITION_NOT_FOUND", "邀请码无效", 404)
     if comp.visibility != "private":
         raise ApiError("VALIDATION_ERROR", "公开比赛无需邀请码，请直接加入", 400)
-    join_competition(comp, user)
-    return comp
+    return join_competition(comp, user)
 
 
 def start_competition(comp: Competition, user: User) -> Competition:
@@ -487,7 +532,7 @@ def _start_competition_locked(comp: Competition, user: User) -> Competition:
     _require_creator(comp, user)
     if comp.status != "open":
         raise ApiError("INVALID_STATUS", "只有已发布且未开始的比赛可以开始", 409)
-    _eligible_set(comp.bank)
+    _require_eligible_set(comp.bank)
     comp.columns = _resolve_comp_columns(comp)
     if comp.participant_count < 1:
         raise ApiError("NO_PARTICIPANTS", "比赛至少需要 1 名参赛者", 409)
@@ -504,6 +549,99 @@ def finish_competition(comp: Competition, user: User) -> Competition:
         return _finish_competition_locked(comp, user)
 
 
+def _force_finish_competition_locked(comp: Competition, now, deadline) -> Competition:
+    """Deadline path: finalize every in-progress attempt from stored progress.
+
+    Unlike a manual host finish (which abandons unfinished attempts), the
+    countdown is the end of the attempt: whatever the participant had confirmed
+    is scored and the leaderboard includes them.  Any in-progress session that
+    is not linked to an in-progress participant (legacy/broken data) is still
+    abandoned safely.
+    """
+    participants = db.session.scalars(
+        select(CompetitionParticipant)
+        .where(CompetitionParticipant.competition_id == comp.id)
+        .options(selectinload(CompetitionParticipant.session))
+    ).all()
+    for participant in participants:
+        if participant.status != "in_progress":
+            continue
+        session = participant.session
+        if session is not None and session.status == "in_progress":
+            max_duration_ms = None
+            if deadline is not None and session.timing_started_at is not None:
+                max_duration_ms = max(
+                    0,
+                    int((deadline - session.timing_started_at).total_seconds() * 1000),
+                )
+            practice_service.force_finish_session_locked(
+                session,
+                participant,
+                now=now,
+                max_duration_ms=max_duration_ms,
+            )
+        else:
+            participant.status = "abandoned"
+            participant.finished_at = now
+    orphans = db.session.scalars(
+        select(AnswerSession).where(
+            AnswerSession.competition_id == comp.id,
+            AnswerSession.status == "in_progress",
+        )
+    ).all()
+    for session in orphans:
+        session.status = "abandoned"
+        session.finished_at = now
+    comp.status = "finished"
+    comp.finished_at = deadline or now
+    comp.updated_at = now
+    db.session.commit()
+    return comp
+
+
+def enforce_competition_deadline_locked(comp: Competition, now=None) -> bool:
+    """Force-finish *comp* when its countdown (plus grace) has elapsed."""
+    if comp is None or comp.status != "running":
+        return False
+    deadline = comp.deadline_at
+    if deadline is None:
+        return False
+    now = now or utcnow()
+    if now < deadline + timedelta(seconds=_deadline_grace_seconds()):
+        return False
+    _force_finish_competition_locked(comp, now, deadline)
+    return True
+
+
+def enforce_due_competitions(now=None) -> list[str]:
+    """Force-finish every timed running competition whose deadline passed.
+
+    Safe to call from the background scheduler and from request paths; the
+    competition lock plus a status re-check makes concurrent ticks harmless.
+    Returns the UUIDs of competitions that were finalized by this call.
+    """
+    now = now or utcnow()
+    finished: list[str] = []
+    with competition_guard():
+        rows = db.session.scalars(
+            select(Competition).where(
+                Competition.status == "running",
+                Competition.countdown_seconds > 0,
+                Competition.started_at.isnot(None),
+            )
+        ).all()
+        for comp in rows:
+            try:
+                if enforce_competition_deadline_locked(comp, now):
+                    finished.append(comp.uuid)
+            except Exception:  # pragma: no cover - keep the ticker alive
+                db.session.rollback()
+                current_app.logger.exception(
+                    "Failed to enforce competition deadline for %s", comp.uuid
+                )
+    return finished
+
+
 def _finish_competition_locked(comp: Competition, user: User) -> Competition:
     _require_creator(comp, user)
     if comp.status != "running":
@@ -512,19 +650,19 @@ def _finish_competition_locked(comp: Competition, user: User) -> Competition:
     # Abandon every in-progress session attached to this competition, even if
     # a legacy/broken participant link is missing.
     db.session.execute(
-        PracticeSession.__table__.update()
+        AnswerSession.__table__.update()
         .where(
-            PracticeSession.competition_id == comp.id,
-            PracticeSession.status == "in_progress",
+            AnswerSession.competition_id == comp.id,
+            AnswerSession.status == "in_progress",
         )
         .values(status="abandoned", finished_at=now)
     )
-    for participant in comp.participants:
+    participants = db.session.scalars(
+        select(CompetitionParticipant)
+        .where(CompetitionParticipant.competition_id == comp.id)
+    ).all()
+    for participant in participants:
         if participant.status == "in_progress":
-            session = participant.session
-            if session is not None and session.status == "in_progress":
-                session.status = "abandoned"
-                session.finished_at = now
             participant.status = "abandoned"
             participant.finished_at = now
     comp.status = "finished"
@@ -547,14 +685,15 @@ def start_attempt(comp: Competition, user: User) -> dict:
 def _start_attempt_locked(comp: Competition, user: User) -> dict:
     if comp.status != "running":
         raise ApiError("COMPETITION_NOT_RUNNING", "比赛当前不在进行中", 409)
+    deadline = comp.deadline_at
+    if deadline is not None and utcnow() >= deadline:
+        raise ApiError("COMPETITION_FINISHED", "比赛倒计时已结束，不能再开始答题", 409)
     participant = _find_participant(comp, user)
     if participant is None:
         raise ApiError("NOT_PARTICIPANT", "请先加入比赛", 403)
     if participant.session_id is not None:
         raise ApiError("ALREADY_PARTICIPATED", "你已经参加过本次比赛，不能重复开始", 409)
-    bank = comp.bank
-    if bank is None or not bank_service.is_available(bank) or not bank.is_competition_set:
-        raise ApiError("BANK_NOT_AVAILABLE", "比赛套题当前不可用，请联系管理员", 409)
+    bank = _require_eligible_set(comp.bank)
     comp.columns = _resolve_comp_columns(comp)
     result = practice_service.create_session(
         user,
@@ -564,7 +703,7 @@ def _start_attempt_locked(comp: Competition, user: User) -> dict:
         commit=False,
     )
     session_uuid = result["session"]["uuid"]
-    session = db.session.scalar(select(PracticeSession).where(PracticeSession.uuid == session_uuid))
+    session = db.session.scalar(select(AnswerSession).where(AnswerSession.uuid == session_uuid))
     participant.session_id = session.id
     participant.status = "in_progress"
     try:

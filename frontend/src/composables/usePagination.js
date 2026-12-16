@@ -5,26 +5,20 @@ import { ref } from 'vue'
  *
  * `fetchPage(page)` must request one page, assign the rows to the caller's
  * state and return the API `pagination` object. API errors are already
- * surfaced by the axios interceptor, so they are swallowed here just like the
- * per-view loaders used to do.
+ * surfaced by the axios interceptor and swallowed here.
  */
-export function usePagination(fetchPage, { pageSize = 10, fallbackOnEmptyPage = false } = {}) {
-  const loading = ref(true)
+export function usePagination(fetchPage) {
+  const isLoading = ref(true)
   const page = ref(1)
-  const pagination = ref({ page: 1, page_size: pageSize, total: 0, pages: 0 })
+  const pagination = ref({ page: 1, page_size: 10, total: 0, pages: 0 })
 
   async function load() {
-    loading.value = true
+    isLoading.value = true
     try {
       let result = await fetchPage(page.value)
       // A deletion can empty the current last page; step back to the last page
-      // that still has rows (previously only BanksView handled this).
-      if (
-        fallbackOnEmptyPage &&
-        page.value > 1 &&
-        result?.total > 0 &&
-        result.pages < page.value
-      ) {
+      // that still has rows.
+      if (page.value > 1 && result?.total > 0 && result.pages < page.value) {
         page.value = Math.max(1, result.pages)
         result = await fetchPage(page.value)
       }
@@ -32,7 +26,7 @@ export function usePagination(fetchPage, { pageSize = 10, fallbackOnEmptyPage = 
     } catch {
       // toast shown by interceptor
     } finally {
-      loading.value = false
+      isLoading.value = false
     }
   }
 
@@ -42,9 +36,9 @@ export function usePagination(fetchPage, { pageSize = 10, fallbackOnEmptyPage = 
     load()
   }
 
-  function resetPage() {
+  function setFirstPage() {
     page.value = 1
   }
 
-  return { loading, page, pagination, load, goPage, resetPage }
+  return { isLoading, page, pagination, load, goPage, setFirstPage }
 }

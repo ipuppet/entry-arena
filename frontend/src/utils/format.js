@@ -40,31 +40,31 @@ export function formatFactor(value) {
   return `${(Math.round(n * 1000) / 10).toFixed(1)}%`
 }
 
-export function columnsText(columns) {
+export function columnsLabel(columns) {
   return (columns || []).map((c) => c.header).join(' / ')
 }
 
-export const STATUS_LABELS = {
+const BANK_STATUS_LABELS = {
   draft: '草稿',
   pending: '待审核',
   approved: '已通过',
   rejected: '已驳回',
+}
+
+const SESSION_STATUS_LABELS = {
   in_progress: '进行中',
   finished: '已完成',
   abandoned: '已放弃',
-  open: '报名中',
-  running: '比赛进行中',
-  joined: '已加入',
 }
 
-export const COMPETITION_STATUS_LABELS = {
+const COMPETITION_STATUS_LABELS = {
   draft: '草稿',
   open: '报名中',
   running: '比赛进行中',
   finished: '已结束',
 }
 
-export const PARTICIPANT_STATUS_LABELS = {
+const PARTICIPANT_STATUS_LABELS = {
   joined: '已加入',
   in_progress: '答题中',
   finished: '已完成',
@@ -79,8 +79,12 @@ export function participantStatusLabel(status) {
   return PARTICIPANT_STATUS_LABELS[status] || status
 }
 
-export function statusLabel(status) {
-  return STATUS_LABELS[status] || status
+export function bankStatusLabel(status) {
+  return BANK_STATUS_LABELS[status] || status
+}
+
+export function sessionStatusLabel(status) {
+  return SESSION_STATUS_LABELS[status] || status
 }
 
 // Competition-level settings override a participant's personal preference.
@@ -108,9 +112,9 @@ export function answerRevisionLabel(value) {
   return value ? '允许退回修改' : '提交后不可修改'
 }
 
-export const BANK_STATUS_OPTIONS = [
-  { value: 'draft', label: '草稿' },
-  { value: 'pending', label: '待审核' },
-  { value: 'approved', label: '已通过' },
-  { value: 'rejected', label: '已驳回' },
-]
+/** Format a number of seconds as "N 分钟" or "N 秒". */
+export function formatCountdown(seconds) {
+  const value = Math.max(0, Math.round(Number(seconds || 0)))
+  if (value > 0 && value % 60 === 0) return `${value / 60} 分钟`
+  return `${value} 秒`
+}

@@ -19,20 +19,20 @@ const users = ref([])
 const q = ref('')
 const busyUuid = ref('')
 const resetTarget = ref(null)
-const resetSaving = ref(false)
+const submitting = ref(false)
 const resetError = ref('')
-const resetForm = ref({ password: '', confirm: '' })
+const resetForm = ref({ password: '', confirmPassword: '' })
 
-const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+const { isLoading, page, pagination, load, goPage, setFirstPage } = usePagination(async (p) => {
   const params = { page: p, page_size: 10 }
   if (q.value.trim()) params.q = q.value.trim()
   const { data } = await api.get('/admin/users', { params })
   users.value = data.items
   return data.pagination
-}, { fallbackOnEmptyPage: true })
+})
 
-function search() {
-  resetPage()
+function applyFilter() {
+  setFirstPage()
   load()
 }
 
@@ -103,25 +103,25 @@ function isSelf(user) {
 function openResetPassword(user) {
   if (busyUuid.value) return
   resetTarget.value = user
-  resetForm.value = { password: '', confirm: '' }
+  resetForm.value = { password: '', confirmPassword: '' }
   resetError.value = ''
 }
 
 function closeResetPassword() {
-  if (resetSaving.value) return
+  if (submitting.value) return
   resetTarget.value = null
 }
 
 async function submitResetPassword() {
-  if (resetSaving.value || !resetTarget.value) return
+  if (submitting.value || !resetTarget.value) return
   resetError.value = ''
-  const { password, confirm } = resetForm.value
-  const passwordError = validateNewPassword(password, confirm)
+  const { password, confirmPassword } = resetForm.value
+  const passwordError = validateNewPassword(password, confirmPassword)
   if (passwordError) {
     resetError.value = passwordError
     return
   }
-  resetSaving.value = true
+  submitting.value = true
   try {
     await api.post(
       `/admin/users/${resetTarget.value.uuid}/reset-password`,
@@ -133,7 +133,7 @@ async function submitResetPassword() {
   } catch (err) {
     resetError.value = err.apiMessage || '重置密码失败，请稍后重试'
   } finally {
-    resetSaving.value = false
+    submitting.value = false
   }
 }
 
@@ -153,14 +153,14 @@ onMounted(load)
           class="input"
           style="width: 220px"
           placeholder="搜索用户名 / 昵称"
-          @keydown.enter.prevent="search"
+          @keydown.enter.prevent="applyFilter"
         />
-        <button class="btn" type="button" @click="search">搜索</button>
+        <button class="btn" type="button" @click="applyFilter">搜索</button>
       </div>
     </div>
 
     <div class="card">
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="users.length === 0" class="empty">没有找到用户。</div>
       <div v-else class="table-wrap">
         <table class="table">
@@ -215,7 +215,7 @@ onMounted(load)
                   <button
                     class="btn btn-sm"
                     type="button"
-                    :disabled="busyUuid === user.uuid || resetSaving"
+                    :disabled="busyUuid === user.uuid || submitting"
                     @click="openResetPassword(user)"
                   >
                     重置密码
@@ -223,7 +223,7 @@ onMounted(load)
                   <button
                     class="btn btn-sm"
                     type="button"
-                    :disabled="busyUuid === user.uuid || resetSaving"
+                    :disabled="busyUuid === user.uuid || submitting"
                     title="清除该用户的登录失败、修改密码、邀请码等限流记录"
                     @click="clearLimits(user)"
                   >
@@ -249,7 +249,7 @@ onMounted(load)
       <div class="modal" style="max-width: 440px" role="dialog" aria-modal="true" aria-label="重置用户密码">
         <div class="modal-header">
           <h2>重置密码</h2>
-          <button class="modal-close" type="button" aria-label="关闭" :disabled="resetSaving" @click="closeResetPassword">
+          <button class="modal-close" type="button" aria-label="关闭" :disabled="submitting" @click="closeResetPassword">
             ×
           </button>
         </div>
@@ -257,8 +257,8 @@ onMounted(load)
           为用户 <strong>{{ resetTarget.nickname }}</strong>（{{ resetTarget.username }}）设置新的登录密码，请线下告知用户并提醒其尽快修改。
         </p>
         <form @submit.prevent="submitResetPassword">
-          <div class="field">
-            <label class="label" for="reset-pw">
+          <div class="form-row">
+            <label class="form-label" for="reset-pw">
               新密码（{{ PASSWORD_MIN_LENGTH }}–{{ PASSWORD_MAX_LENGTH }} 个字符）
             </label>
             <input
@@ -272,11 +272,11 @@ onMounted(load)
               required
             />
           </div>
-          <div class="field">
-            <label class="label" for="reset-pw-confirm">确认新密码</label>
+          <div class="form-row">
+            <label class="form-label" for="reset-pw-confirm">确认新密码</label>
             <input
               id="reset-pw-confirm"
-              v-model="resetForm.confirm"
+              v-model="resetForm.confirmPassword"
               class="input"
               type="password"
               autocomplete="new-password"
@@ -287,10 +287,10 @@ onMounted(load)
           </div>
           <p v-if="resetError" class="form-error">{{ resetError }}</p>
           <div class="actions" style="margin-top: 18px">
-            <button class="btn btn-primary" type="submit" :disabled="resetSaving">
-              <span v-if="resetSaving" class="spinner"></span>确认重置
+            <button class="btn btn-primary" type="submit" :disabled="submitting">
+              <span v-if="submitting" class="spinner"></span>确认重置
             </button>
-            <button class="btn btn-ghost" type="button" :disabled="resetSaving" @click="closeResetPassword">取消</button>
+            <button class="btn btn-ghost" type="button" :disabled="submitting" @click="closeResetPassword">取消</button>
           </div>
         </form>
       </div>

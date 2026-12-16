@@ -15,7 +15,7 @@ from collections import deque
 # Expired keys are swept periodically so unauthenticated traffic cannot make
 # the limiter dictionaries grow forever.  Each reservation also cleans the
 # key it touches.
-_SWEEP_EVERY = 512
+_SWEEP_EVERY_OPERATIONS = 512
 
 
 class SlidingWindowLimiter:
@@ -47,7 +47,7 @@ class SlidingWindowLimiter:
 
     def _after_operation(self, now: float) -> None:
         self._operations += 1
-        if self._operations % _SWEEP_EVERY == 0:
+        if self._operations % _SWEEP_EVERY_OPERATIONS == 0:
             self._sweep(now)
 
     def retry_after(self, key: str, limit: int, window_seconds: int) -> int | None:

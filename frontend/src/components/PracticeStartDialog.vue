@@ -20,13 +20,13 @@ function close() {
   emit('close')
 }
 
-async function confirmPractice() {
+async function startPractice() {
   if (selectedKeys.value.length === 0 || starting.value) return
   starting.value = true
   try {
     const sessionUuid = await practice.start(props.bank.uuid, selectedKeys.value)
     emit('close')
-    router.push({ name: 'practice', params: { sessionUuid } })
+    router.push({ name: 'practice-session', params: { sessionUuid } })
   } catch {
     // toast shown by interceptor
   } finally {
@@ -60,7 +60,7 @@ async function confirmPractice() {
           class="btn btn-primary"
           type="button"
           :disabled="!selectedKeys.length || starting"
-          @click="confirmPractice"
+          @click="startPractice"
         >
           <span v-if="starting" class="spinner"></span>开始练习
         </button>

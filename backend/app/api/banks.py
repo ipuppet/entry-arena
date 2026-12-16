@@ -6,7 +6,7 @@ from flask import Blueprint, jsonify, request
 from flask_login import current_user, login_required
 
 from app.services import bank_service
-from app.utils import ApiError, get_pagination, json_body
+from app.utils import ApiError, parse_pagination, json_body
 
 bp = Blueprint("banks", __name__, url_prefix="/banks")
 
@@ -15,7 +15,7 @@ bp = Blueprint("banks", __name__, url_prefix="/banks")
 @login_required
 def list_banks():
     scope = request.args.get("scope", "available")
-    page, page_size = get_pagination()
+    page, page_size = parse_pagination()
     if scope == "available":
         return jsonify(bank_service.list_available(page, page_size))
     if scope == "mine":
@@ -42,7 +42,7 @@ def create_bank():
 @bp.get("/<uuid>")
 @login_required
 def get_bank(uuid: str):
-    bank = bank_service.get_visible_bank(uuid, current_user)
+    bank = bank_service.require_visible_bank(uuid, current_user)
     return jsonify(
         {
             "bank": bank.to_dict(
@@ -55,7 +55,7 @@ def get_bank(uuid: str):
 @bp.put("/<uuid>")
 @login_required
 def update_bank(uuid: str):
-    bank = bank_service.get_visible_bank(uuid, current_user)
+    bank = bank_service.require_visible_bank(uuid, current_user)
     data = json_body()
     bank = bank_service.update_bank(bank, current_user, data)
     return jsonify(
@@ -66,7 +66,7 @@ def update_bank(uuid: str):
 @bp.delete("/<uuid>")
 @login_required
 def delete_bank(uuid: str):
-    bank = bank_service.get_visible_bank(uuid, current_user)
+    bank = bank_service.require_visible_bank(uuid, current_user)
     bank_service.delete_bank(bank, current_user)
     return jsonify({"ok": True})
 
@@ -74,7 +74,7 @@ def delete_bank(uuid: str):
 @bp.put("/<uuid>/questions")
 @login_required
 def replace_questions(uuid: str):
-    bank = bank_service.get_visible_bank(uuid, current_user)
+    bank = bank_service.require_visible_bank(uuid, current_user)
     data = json_body()
     if "columns" not in data or "questions" not in data:
         raise ApiError("VALIDATION_ERROR", "缺少 columns 或 questions 字段", 400)
@@ -87,7 +87,7 @@ def replace_questions(uuid: str):
 @bp.post("/<uuid>/submit")
 @login_required
 def submit_bank(uuid: str):
-    bank = bank_service.get_visible_bank(uuid, current_user)
+    bank = bank_service.require_visible_bank(uuid, current_user)
     bank = bank_service.submit_bank(bank, current_user)
     return jsonify({"bank": bank.to_dict(include_questions=True)})
 
@@ -95,6 +95,6 @@ def submit_bank(uuid: str):
 @bp.post("/<uuid>/withdraw")
 @login_required
 def withdraw_bank(uuid: str):
-    bank = bank_service.get_visible_bank(uuid, current_user)
+    bank = bank_service.require_visible_bank(uuid, current_user)
     bank = bank_service.withdraw_bank(bank, current_user)
     return jsonify({"bank": bank.to_dict(include_questions=True)})

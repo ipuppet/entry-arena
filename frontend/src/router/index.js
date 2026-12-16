@@ -22,7 +22,7 @@ const routes = [
   },
   {
     path: '/practice/:sessionUuid',
-    name: 'practice',
+    name: 'practice-session',
     component: () => import('../views/PracticeView.vue'),
   },
   {
@@ -33,12 +33,12 @@ const routes = [
   {
     path: '/banks/new',
     name: 'bank-new',
-    component: () => import('../views/BankEditView.vue'),
+    component: () => import('../views/BankFormView.vue'),
   },
   {
     path: '/banks/:uuid/edit',
     name: 'bank-edit',
-    component: () => import('../views/BankEditView.vue'),
+    component: () => import('../views/BankFormView.vue'),
   },
   {
     path: '/profile',
@@ -63,7 +63,7 @@ const routes = [
   {
     path: '/competitions/new',
     name: 'competition-new',
-    component: () => import('../views/CompetitionCreateView.vue'),
+    component: () => import('../views/CompetitionFormView.vue'),
   },
   {
     path: '/competitions/:uuid',
@@ -73,7 +73,7 @@ const routes = [
   {
     path: '/competitions/:uuid/edit',
     name: 'competition-edit',
-    component: () => import('../views/CompetitionCreateView.vue'),
+    component: () => import('../views/CompetitionFormView.vue'),
   },
   {
     path: '/admin/reviews',
@@ -95,7 +95,7 @@ const routes = [
   },
   {
     path: '/admin/sets',
-    name: 'admin-sets',
+    name: 'admin-competition-sets',
     component: () => import('../views/admin/AdminSetsView.vue'),
     meta: { admin: true },
   },

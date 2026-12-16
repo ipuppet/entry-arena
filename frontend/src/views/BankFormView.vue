@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import api from '../api/client'
 import { useAuthStore } from '../stores/auth'
 import { notify } from '../notify'
-import { statusLabel } from '../utils/format'
+import { bankStatusLabel } from '../utils/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,9 +16,9 @@ const MAX_CELL_LENGTH = 120
 
 const currentUuid = ref(route.params.uuid || '')
 const isNew = computed(() => !currentUuid.value)
-const loading = ref(false)
-const saving = ref(false)
-const locked = ref(false)
+const isLoading = ref(false)
+const submitting = ref(false)
+const isLocked = ref(false)
 const lockedMessage = ref('')
 
 const name = ref('')
@@ -93,7 +93,7 @@ const parsed = computed(() => {
   return { rows, invalid, totalLines }
 })
 
-const validation = computed(() => {
+const validationMessage = computed(() => {
   if (!name.value.trim()) return '请填写题库名称'
   if (charLength(name.value.trim()) > 64) return '题库名称不能超过 64 个字符'
   if (charLength(description.value) > 500) return '描述不能超过 500 个字符'
@@ -107,7 +107,7 @@ const validation = computed(() => {
   return ''
 })
 
-const canSave = computed(() => !validation.value && !saving.value)
+const canSave = computed(() => !validationMessage.value && !submitting.value)
 
 const questionLabel = computed(() => {
   if (columns.value.length === 0) return '题目（请先添加列）'
@@ -159,7 +159,7 @@ function removeColumn(index) {
     .join('\n')
 }
 
-function onQuestionsKeydown(event) {
+function handleQuestionsKeydown(event) {
   if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
     return
   }
@@ -174,18 +174,18 @@ function onQuestionsKeydown(event) {
 
 async function loadBank() {
   if (!currentUuid.value) return
-  loading.value = true
+  isLoading.value = true
   try {
     const { data } = await api.get(`/banks/${currentUuid.value}`)
     const bank = data.bank
     if (bank.owner?.uuid !== auth.user?.uuid) {
-      locked.value = true
+      isLocked.value = true
       lockedMessage.value = '只有题库创建者可以编辑该题库。'
       return
     }
     if (bank.status !== 'draft' && bank.status !== 'rejected') {
-      locked.value = true
-      lockedMessage.value = `该题库当前状态为「${statusLabel(bank.status)}」，内容已锁定，不可编辑。`
+      isLocked.value = true
+      lockedMessage.value = `该题库当前状态为「${bankStatusLabel(bank.status)}」，内容已锁定，不可编辑。`
       return
     }
     name.value = bank.name
@@ -198,16 +198,16 @@ async function loadBank() {
   } catch {
     // toast shown by interceptor
   } finally {
-    loading.value = false
+    isLoading.value = false
   }
 }
 
 async function save() {
   if (!canSave.value) {
-    if (validation.value) notify(validation.value, 'error')
+    if (validationMessage.value) notify(validationMessage.value, 'error')
     return
   }
-  saving.value = true
+  submitting.value = true
   try {
     const payload = {
       name: name.value.trim(),
@@ -231,7 +231,7 @@ async function save() {
   } catch {
     // toast shown by interceptor; stay on page so the user's input is not lost
   } finally {
-    saving.value = false
+    submitting.value = false
   }
 }
 
@@ -250,9 +250,9 @@ onMounted(loadBank)
       </div>
     </div>
 
-    <div v-if="loading" class="card loading-block"><span class="spinner"></span>加载题库…</div>
+    <div v-if="isLoading" class="card loading-block"><span class="spinner"></span>加载题库…</div>
 
-    <div v-else-if="locked" class="card">
+    <div v-else-if="isLocked" class="card">
       <h2>无法编辑</h2>
       <p>{{ lockedMessage }}</p>
       <RouterLink class="btn btn-primary" to="/banks">返回题库</RouterLink>
@@ -342,7 +342,7 @@ onMounted(loadBank)
           style="min-height: 240px"
           spellcheck="false"
           :placeholder="questionsPlaceholder"
-          @keydown="onQuestionsKeydown"
+          @keydown="handleQuestionsKeydown"
         ></textarea>
         <div class="form-hint">
           共 {{ parsed.rows.length }} 道有效题目
@@ -360,11 +360,11 @@ onMounted(loadBank)
         </div>
       </div>
 
-      <p v-if="validation && (name || questionsText)" class="form-error">{{ validation }}</p>
+      <p v-if="validationMessage && (name || questionsText)" class="form-error">{{ validationMessage }}</p>
 
       <div class="row-actions" style="margin-top: 16px">
         <button class="btn btn-primary" type="button" :disabled="!canSave" @click="save">
-          <span v-if="saving" class="spinner"></span>保存
+          <span v-if="submitting" class="spinner"></span>保存
         </button>
         <RouterLink class="btn btn-ghost" to="/banks">取消</RouterLink>
         <span class="form-hint" style="margin: 0">提交审核请在题库列表中进行。</span>

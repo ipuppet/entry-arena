@@ -8,7 +8,7 @@ import PracticeSessionTable from '../components/PracticeSessionTable.vue'
 import AnswerDetailTable from '../components/AnswerDetailTable.vue'
 import PaginationBar from '../components/PaginationBar.vue'
 import { usePagination } from '../composables/usePagination'
-import { formatDateTime, statusLabel } from '../utils/format'
+import { formatDateTime, sessionStatusLabel } from '../utils/format'
 
 const route = useRoute()
 
@@ -24,16 +24,16 @@ const statusOptions = [
 const detail = ref(null)
 const detailLoading = ref(false)
 
-const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+const { isLoading, page, pagination, load, goPage, setFirstPage } = usePagination(async (p) => {
   const params = { page: p, page_size: 10 }
   if (statusFilter.value) params.status = statusFilter.value
   const { data } = await api.get('/practice/sessions', { params })
   items.value = data.items
   return data.pagination
-}, { fallbackOnEmptyPage: true })
+})
 
-function changeFilter() {
-  resetPage()
+function applyFilter() {
+  setFirstPage()
   load()
 }
 
@@ -76,14 +76,14 @@ watch(
         <p>这里保存每一次练习的分数、正确率、用时与逐项作答明细。</p>
       </div>
       <div class="actions">
-        <select v-model="statusFilter" class="select" style="width: 140px" @change="changeFilter">
+        <select v-model="statusFilter" class="select" style="width: 140px" @change="applyFilter">
           <option v-for="opt in statusOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
       </div>
     </div>
 
     <div class="card">
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="items.length === 0" class="empty">
         暂无练习记录。<RouterLink to="/">去开始一次练习 →</RouterLink>
       </div>
@@ -105,7 +105,7 @@ watch(
             <h2>练习详情</h2>
             <span v-if="detail" class="muted small">
               {{ detail.bank_name }}<template v-if="detail.competition"> · 比赛：{{ detail.competition.title }}</template>
-              · {{ formatDateTime(detail.started_at) }} · {{ statusLabel(detail.status) }}
+              · {{ formatDateTime(detail.started_at) }} · {{ sessionStatusLabel(detail.status) }}
             </span>
           </div>
           <button class="modal-close" type="button" aria-label="关闭" @click="closeDetail">×</button>

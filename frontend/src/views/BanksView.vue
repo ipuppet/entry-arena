@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import api from '../api/client'
 import { notify } from '../notify'
 import { useAuthStore } from '../stores/auth'
-import { columnsText, formatDateTime, statusLabel } from '../utils/format'
+import { bankStatusLabel, columnsLabel, formatDateTime } from '../utils/format'
 import PaginationBar from '../components/PaginationBar.vue'
 import PracticeStartDialog from '../components/PracticeStartDialog.vue'
 import QuestionPreviewTable from '../components/QuestionPreviewTable.vue'
@@ -11,8 +11,6 @@ import { usePagination } from '../composables/usePagination'
 import { confirmAction } from '../utils/confirm'
 
 const auth = useAuthStore()
-const PAGE_SIZE = 10
-
 const banks = ref([])
 const busyUuid = ref('')
 
@@ -23,15 +21,14 @@ const previewLoading = ref(false)
 
 const pickerBank = ref(null)
 
-const { loading, page, pagination, load, goPage } = usePagination(
+const { isLoading, page, pagination, load, goPage } = usePagination(
   async (p) => {
     const { data } = await api.get('/banks', {
-      params: { scope: 'all', page: p, page_size: PAGE_SIZE },
+      params: { scope: 'all', page: p, page_size: 10 },
     })
     banks.value = data.items
     return data.pagination
-  },
-  { pageSize: PAGE_SIZE, fallbackOnEmptyPage: true }
+  }
 )
 
 function isOwner(bank) {
@@ -73,7 +70,7 @@ async function toggleVisibility(bank) {
   }
 }
 
-async function doAction(bank, action, successText) {
+async function submitOrWithdraw(bank, action, message) {
   if (busyUuid.value) return
   if (action === 'withdraw') {
     const tip =
@@ -93,7 +90,7 @@ async function doAction(bank, action, successText) {
     } else if (action === 'withdraw') {
       await api.post(`/banks/${bank.uuid}/withdraw`)
     }
-    notify(successText, 'success')
+    notify(message, 'success')
     await load()
   } catch {
     // toast shown by interceptor
@@ -102,7 +99,7 @@ async function doAction(bank, action, successText) {
   }
 }
 
-async function removeBank(bank) {
+async function deleteBank(bank) {
   if (busyUuid.value) return
   const confirmed = await confirmAction(
     `确定删除题库「${bank.name}」吗？已有练习记录会保留，但题库不可恢复。`,
@@ -165,7 +162,7 @@ onMounted(load)
     </div>
 
     <div class="card">
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="banks.length === 0" class="empty">
         暂无公开题库，你还没有创建题库。<RouterLink to="/banks/new">创建第一个题库 →</RouterLink>
       </div>
@@ -189,13 +186,13 @@ onMounted(load)
                 <div v-else-if="bank.owner" class="muted small">
                   {{ bank.owner.nickname }} · {{ bank.owner.branch }}
                 </div>
-                <div class="muted small">列：{{ columnsText(bank.columns) }}</div>
+                <div class="muted small">列：{{ columnsLabel(bank.columns) }}</div>
                 <div v-if="bank.description" class="muted small">{{ bank.description }}</div>
                 <div v-if="bank.status === 'rejected' && bank.reject_reason" class="form-error">
                   驳回原因：{{ bank.reject_reason }}
                 </div>
               </td>
-              <td><span class="tag" :class="`tag-${bank.status}`">{{ statusLabel(bank.status) }}</span></td>
+              <td><span class="tag" :class="`tag-${bank.status}`">{{ bankStatusLabel(bank.status) }}</span></td>
               <td class="num text-right">{{ bank.question_count }}</td>
               <td>
                 <button
@@ -231,7 +228,7 @@ onMounted(load)
                     class="btn btn-sm btn-primary"
                     type="button"
                     :disabled="busyUuid === bank.uuid"
-                    @click="doAction(bank, 'submit', '已提交审核')"
+                    @click="submitOrWithdraw(bank, 'submit', '已提交审核')"
                   >
                     提交审核
                   </button>
@@ -247,7 +244,7 @@ onMounted(load)
                     class="btn btn-sm"
                     type="button"
                     :disabled="busyUuid === bank.uuid"
-                    @click="doAction(bank, 'withdraw', bank.status === 'approved' ? '题库已下架' : '已撤回为草稿')"
+                    @click="submitOrWithdraw(bank, 'withdraw', bank.status === 'approved' ? '题库已下架' : '已撤回为草稿')"
                   >
                     {{ bank.status === 'approved' ? '下架' : '撤回' }}
                   </button>
@@ -256,7 +253,7 @@ onMounted(load)
                     class="btn btn-sm btn-danger"
                     type="button"
                     :disabled="busyUuid === bank.uuid"
-                    @click="removeBank(bank)"
+                    @click="deleteBank(bank)"
                   >
                     删除
                   </button>
@@ -282,7 +279,7 @@ onMounted(load)
           <div>
             <h2>{{ previewBank.name }}</h2>
             <span class="muted small">
-              {{ statusLabel(previewBank.status) }} · 共 {{ previewQuestions.length }} 题 · 预览模式不计分、不入库
+              {{ bankStatusLabel(previewBank.status) }} · 共 {{ previewQuestions.length }} 题 · 预览模式不计分、不入库
             </span>
           </div>
           <button class="modal-close" type="button" aria-label="关闭" @click="previewBank = null">×</button>

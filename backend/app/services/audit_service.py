@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from flask import has_request_context, request
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 
 from app.extensions import db
 from app.models.audit import AuditLog
-from app.utils import ApiError, paginated
+from app.utils import paginated
 
 
 def record(
@@ -41,5 +42,6 @@ def list_logs(page: int, page_size: int, action: str | None = None, target_type:
         stmt.order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
+        .options(selectinload(AuditLog.actor))
     ).all()
     return paginated([row.to_dict() for row in rows], page, page_size, total)

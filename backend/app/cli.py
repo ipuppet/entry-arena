@@ -41,8 +41,6 @@ def register_cli(app) -> None:
     @click.option("--branch", default="总行", help="支行，默认 总行")
     def create_admin(username, password, nickname, branch):
         """Create an administrator account (no password is stored in code)."""
-        from app import create_app  # noqa: F401  (ensures import graph)
-
         username = (username or "").strip().lower()
         if not USERNAME_RE.fullmatch(username):
             raise click.ClickException("用户名须为 3–32 位字母、数字、下划线、点或短横线")

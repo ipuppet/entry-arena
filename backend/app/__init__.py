@@ -60,6 +60,10 @@ def create_app(config_object=None) -> Flask:
 
     register_cli(app)
 
+    from app.scheduler import start_competition_scheduler
+
+    start_competition_scheduler(app)
+
     _register_error_handlers(app)
     _register_security(app)
     return app

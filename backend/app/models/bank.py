@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import uuid as uuid_lib
 
+from sqlalchemy import func, select
+from sqlalchemy.orm import column_property
+
 from app.extensions import db
 from app.utils import to_iso, utcnow
 
@@ -47,12 +50,7 @@ class QuestionBank(db.Model):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="Question.seq",
-        lazy="selectin",
     )
-
-    @property
-    def question_count(self) -> int:
-        return len(self.questions)
 
     def to_dict(
         self,
@@ -91,7 +89,7 @@ class QuestionBank(db.Model):
                 else None
             )
         if include_questions:
-            data["questions"] = [q.to_dict() for q in sorted(self.questions, key=lambda q: q.seq)]
+            data["questions"] = [q.to_dict() for q in self.questions]
         return data
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -125,3 +123,15 @@ class Question(db.Model):
             "values": list(self.values or []),
             "created_at": to_iso(self.created_at),
         }
+
+
+# A correlated COUNT subquery keeps the "how many questions?" answer available
+# on every bank without loading the questions themselves.  The previous
+# `len(self.questions)` property forced the selectin loader to hydrate every
+# question row (and its JSON values) just to render a bank list page.
+QuestionBank.question_count = column_property(
+    select(func.count(Question.id))
+    .where(Question.bank_id == QuestionBank.id)
+    .correlate_except(Question)
+    .scalar_subquery()
+)

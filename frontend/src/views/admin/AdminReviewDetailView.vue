@@ -3,28 +3,28 @@ import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '../../api/client'
 import { notify } from '../../notify'
-import { columnsText, formatDateTime, statusLabel } from '../../utils/format'
+import { bankStatusLabel, columnsLabel, formatDateTime } from '../../utils/format'
 import QuestionPreviewTable from '../../components/QuestionPreviewTable.vue'
 import { confirmAction } from '../../utils/confirm'
 
 const route = useRoute()
 const router = useRouter()
 
-const loading = ref(true)
+const isLoading = ref(true)
 const bank = ref(null)
 const reason = ref('')
 const submitting = ref(false)
 const reasonError = ref('')
 
 async function load() {
-  loading.value = true
+  isLoading.value = true
   try {
     const { data } = await api.get(`/admin/banks/${route.params.uuid}`)
     bank.value = data.bank
   } catch {
     bank.value = null
   } finally {
-    loading.value = false
+    isLoading.value = false
   }
 }
 
@@ -77,7 +77,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div v-if="loading" class="card loading-block"><span class="spinner"></span>加载中…</div>
+    <div v-if="isLoading" class="card loading-block"><span class="spinner"></span>加载中…</div>
     <div v-else-if="!bank" class="card empty">题库不存在或加载失败。</div>
 
     <template v-else>
@@ -85,11 +85,11 @@ onMounted(load)
         <div class="modal-header" style="align-items: center">
           <div>
             <h2 style="margin-bottom: 4px">{{ bank.name }}</h2>
-            <span class="tag" :class="`tag-${bank.status}`">{{ statusLabel(bank.status) }}</span>
+            <span class="tag" :class="`tag-${bank.status}`">{{ bankStatusLabel(bank.status) }}</span>
             <span class="tag" :class="bank.visibility === 'private' ? 'tag-private' : ''">
               {{ bank.visibility === 'private' ? '私有' : '公开' }}
             </span>
-            <span class="muted small">列：{{ columnsText(bank.columns) }}</span>
+            <span class="muted small">列：{{ columnsLabel(bank.columns) }}</span>
           </div>
         </div>
         <p v-if="bank.description" style="white-space: pre-line">{{ bank.description }}</p>

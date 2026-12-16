@@ -8,13 +8,13 @@ import 'element-plus/es/components/message-box/style/css'
  */
 export async function confirmAction(
   message,
-  { title = '请确认', confirmText = '确定', cancelText = '取消', type = 'warning', danger = false } = {}
+  { title = '请确认', confirmText = '确定', danger = false } = {}
 ) {
   try {
     await ElMessageBox.confirm(message, title, {
-      type,
+      type: 'warning',
       confirmButtonText: confirmText,
-      cancelButtonText: cancelText,
+      cancelButtonText: '取消',
       confirmButtonClass: danger ? 'el-button--danger' : undefined,
       closeOnClickModal: false,
       distinguishCancelAndClose: true,

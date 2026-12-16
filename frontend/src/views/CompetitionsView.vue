@@ -6,15 +6,22 @@ import { notify } from '../notify'
 import PaginationBar from '../components/PaginationBar.vue'
 import { usePagination } from '../composables/usePagination'
 import {
-  columnsText,
+  columnsLabel,
   competitionStatusLabel,
   formatAccuracy,
+  formatCountdown,
   formatDateTime,
   formatScore,
   participantStatusLabel,
 } from '../utils/format'
 
 const router = useRouter()
+
+function countdownLabel(seconds) {
+  const value = Number(seconds || 0)
+  if (!value) return '不限时'
+  return `限时 ${formatCountdown(value)}`
+}
 
 const items = ref([])
 const scope = ref('all')
@@ -24,25 +31,25 @@ const scopes = [
   { value: 'joined', label: '我参加的' },
 ]
 
-const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+const { isLoading, page, pagination, load, goPage, setFirstPage } = usePagination(async (p) => {
   const { data } = await api.get('/competitions', {
     params: { scope: scope.value, page: p, page_size: 10 },
   })
   items.value = data.items
   return data.pagination
-}, { fallbackOnEmptyPage: true })
+})
 
-const code = ref('')
+const joinCode = ref('')
 const joining = ref(false)
 const joiningUuid = ref('')
 
-function changeScope() {
-  resetPage()
+function applyFilter() {
+  setFirstPage()
   load()
 }
 
 async function joinByCode() {
-  const value = code.value.trim().toUpperCase()
+  const value = joinCode.value.trim().toUpperCase()
   if (!value) {
     notify('请输入邀请码', 'error')
     return
@@ -52,7 +59,7 @@ async function joinByCode() {
   try {
     const { data } = await api.post('/competitions/join', { code: value })
     notify('已加入比赛', 'success')
-    code.value = ''
+    joinCode.value = ''
     router.push({ name: 'competition-detail', params: { uuid: data.competition.uuid } })
   } catch {
     // toast shown by interceptor
@@ -103,7 +110,7 @@ onMounted(load)
         </div>
         <form class="join-form" @submit.prevent="joinByCode">
           <input
-            v-model="code"
+            v-model="joinCode"
             class="input mono-input"
             maxlength="12"
             placeholder="输入 8 位邀请码"
@@ -125,15 +132,15 @@ onMounted(load)
             class="scope-tab"
             :class="{ active: scope === s.value }"
             type="button"
-            @click="scope = s.value; changeScope()"
+            @click="scope = s.value; applyFilter()"
           >
             {{ s.label }}
           </button>
         </div>
-        <span v-if="!loading" class="muted small">共 {{ pagination.total }} 场</span>
+        <span v-if="!isLoading" class="muted small">共 {{ pagination.total }} 场</span>
       </div>
 
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="items.length === 0" class="empty">
         暂无可见比赛。你可以新建一场比赛，或使用私有比赛的邀请码加入。
       </div>
@@ -160,7 +167,7 @@ onMounted(load)
                 <div class="muted small">
                   创建者：{{ c.creator?.nickname || '—' }}
                   <template v-if="c.is_creator">（我）</template>
-                  · {{ formatDateTime(c.created_at) }}
+                  · {{ formatDateTime(c.created_at) }} · {{ countdownLabel(c.countdown_seconds) }}
                 </div>
               </td>
               <td>
@@ -170,7 +177,7 @@ onMounted(load)
               </td>
               <td>
                 {{ c.bank_name }}
-                <div v-if="c.columns?.length" class="muted small">列：{{ columnsText(c.columns) }}</div>
+                <div v-if="c.columns?.length" class="muted small">列：{{ columnsLabel(c.columns) }}</div>
               </td>
               <td class="num small">
                 {{ c.min_speed_cpm }} 字符/分 · {{ formatAccuracy(c.min_accuracy) }}

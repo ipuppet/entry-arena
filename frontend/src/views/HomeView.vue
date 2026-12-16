@@ -2,19 +2,19 @@
 import { onMounted, ref } from 'vue'
 import api from '../api/client'
 import { useAuthStore } from '../stores/auth'
-import { columnsText, formatAccuracy, formatDateTime, formatScore } from '../utils/format'
+import { columnsLabel, formatAccuracy, formatDateTime, formatScore } from '../utils/format'
 import PracticeSessionTable from '../components/PracticeSessionTable.vue'
 import PracticeStartDialog from '../components/PracticeStartDialog.vue'
 
 const auth = useAuthStore()
 
-const loading = ref(true)
+const isLoading = ref(true)
 const banks = ref([])
 const stats = ref(null)
 const pickerBank = ref(null)
 
 async function load() {
-  loading.value = true
+  isLoading.value = true
   try {
     const [banksRes, statsRes] = await Promise.all([
       api.get('/banks', { params: { scope: 'available', page_size: 100 } }),
@@ -25,7 +25,7 @@ async function load() {
   } catch {
     // toast shown by interceptor
   } finally {
-    loading.value = false
+    isLoading.value = false
   }
 }
 
@@ -76,9 +76,9 @@ onMounted(load)
     <div class="card">
       <div class="card-title">
         <span>可用题库</span>
-        <span v-if="!loading" class="muted small">共 {{ banks.length }} 个</span>
+        <span v-if="!isLoading" class="muted small">共 {{ banks.length }} 个</span>
       </div>
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="banks.length === 0" class="empty">
         暂无可用的公开题库。<br />
         你可以在「我的题库」中创建并练习自己的题库；设为公开并提交审核通过后，全体用户可用。
@@ -88,7 +88,7 @@ onMounted(load)
           <h3>{{ bank.name }}</h3>
           <div class="desc">{{ bank.description || '暂无描述' }}</div>
           <div class="bank-columns">
-            <span class="muted small">列：{{ columnsText(bank.columns) }}</span>
+            <span class="muted small">列：{{ columnsLabel(bank.columns) }}</span>
           </div>
           <div class="meta">
             <span class="tag tag-approved">{{ bank.question_count }} 题</span>
@@ -110,7 +110,7 @@ onMounted(load)
         <span>最近练习</span>
         <RouterLink to="/history" class="small">查看全部历史 →</RouterLink>
       </div>
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="!stats || stats.recent.length === 0" class="empty">还没有练习记录，选择一个题库开始吧。</div>
       <PracticeSessionTable v-else :sessions="stats.recent" compact />
     </div>

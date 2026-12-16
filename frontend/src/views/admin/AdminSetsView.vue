@@ -9,13 +9,13 @@ import { usePagination } from '../../composables/usePagination'
 const items = ref([])
 const busyUuid = ref('')
 
-const { loading, page, pagination, load, goPage } = usePagination(async (p) => {
+const { isLoading, page, pagination, load, goPage } = usePagination(async (p) => {
   const { data } = await api.get('/admin/banks', {
     params: { status: 'approved', page: p, page_size: 15 },
   })
   items.value = data.items
   return data.pagination
-}, { fallbackOnEmptyPage: true })
+})
 
 async function toggleSet(bank) {
   if (busyUuid.value) return
@@ -61,7 +61,7 @@ onMounted(load)
     </div>
 
     <div class="card">
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="items.length === 0" class="empty">暂无已通过审核的题库。</div>
       <div v-else class="table-wrap">
         <table class="table">

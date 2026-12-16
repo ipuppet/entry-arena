@@ -27,10 +27,6 @@ bp = Blueprint("auth", __name__, url_prefix="/auth")
 _DUMMY_HASH = generate_password_hash("not-a-real-password")
 
 
-def _validate_password(password) -> str:
-    return clean_password(password)
-
-
 def _client_ip() -> str:
     # Werkzeug's ProxyFix (TRUSTED_PROXY_HOPS) handles X-Forwarded-For when the
     # deployment explicitly trusts reverse proxies.
@@ -42,10 +38,10 @@ def _reserve_limit(key: str, limit_key: str, window_key: str):
     limiter = limiter_from_app(current_app._get_current_object())
     limit = current_app.config.get(limit_key, 0)
     window = current_app.config.get(window_key, 0)
-    allowed, retry, token = limiter.try_reserve(key, limit, window)
+    allowed, retry_after, token = limiter.try_reserve(key, limit, window)
     if not allowed:
         raise ApiError(
-            "RATE_LIMITED", "操作过于频繁，请稍后再试", 429, retry_after=retry
+            "RATE_LIMITED", "操作过于频繁，请稍后再试", 429, retry_after=retry_after
         )
     return limiter, token
 
@@ -64,7 +60,7 @@ def register():
         )
     # Usernames are case-insensitive: store and look them up in canonical form.
     username = raw_username.strip().lower()
-    password = _validate_password(data.get("password"))
+    password = clean_password(data.get("password"))
     nickname = clean_text(data.get("nickname"), "昵称", 1, 32)
     branch = clean_text(data.get("branch"), "支行", 1, 64)
 
@@ -102,13 +98,11 @@ def login():
         raise ApiError(
             "RATE_LIMITED", "操作过于频繁，请稍后再试", 429, retry_after=ip_retry
         )
-    user_limit = current_app.config.get("LOGIN_FAILURE_LIMIT", 0)
-    user_window = current_app.config.get("LOGIN_FAILURE_WINDOW_SECONDS", 0)
-    allowed, retry, token = limiter.try_reserve(fail_key, user_limit, user_window)
+    allowed, retry_after, token = limiter.try_reserve(fail_key, ip_limit, ip_window)
     if not allowed:
         limiter.release(ip_key, ip_token)
         raise ApiError(
-            "RATE_LIMITED", "操作过于频繁，请稍后再试", 429, retry_after=retry
+            "RATE_LIMITED", "操作过于频繁，请稍后再试", 429, retry_after=retry_after
         )
 
     user = db.session.scalar(select(User).where(User.username == username))
@@ -217,7 +211,7 @@ def change_password():
         raise ApiError("INVALID_CURRENT_PASSWORD", "当前密码不正确", 400)
     # From here on the attempt is not a password guess any more.
     limiter.release(limit_key, token)
-    new_password = _validate_password(data.get("new_password"))
+    new_password = clean_password(data.get("new_password"))
     if new_password == current_password:
         raise ApiError("VALIDATION_ERROR", "新密码不能与当前密码相同", 400)
     user.set_password(new_password)

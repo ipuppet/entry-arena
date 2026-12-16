@@ -10,7 +10,7 @@ import pytest
 from app.config import validate_secret
 from app.extensions import db
 from app.models.competition import Competition, CompetitionParticipant
-from app.models.practice import PracticeSession
+from app.models.practice import AnswerSession
 from app.models.user import User
 from app.utils import utcnow
 
@@ -49,7 +49,7 @@ def _approved_bank(app, make_user, *, as_set=False):
 
 def _age_session(app, session_uuid, milliseconds):
     with app.app_context():
-        session = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
+        session = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
         aged = utcnow() - timedelta(milliseconds=milliseconds)
         session.started_at = aged
         # Test shortcut: age the authoritative timing origin as well as creation.
@@ -275,7 +275,7 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
 
     first_uuid = first.get_json()["session"]["uuid"]
     with app.app_context():
-        session = db.session.query(PracticeSession).filter_by(uuid=first_uuid).one()
+        session = db.session.query(AnswerSession).filter_by(uuid=first_uuid).one()
         session.started_at = utcnow() - timedelta(hours=2)
         db.session.commit()
     third = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]})
@@ -317,8 +317,8 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     assert result["raw_score"] == 0.0
     assert result["score"] == 0.0
     assert result["accuracy_factor"] == 0.0
-    assert result["correct_count"] == 1
-    assert result["wrong_count"] == 1
+    assert result["correct_cells"] == 1
+    assert result["wrong_cells"] == 1
     assert result["accuracy"] == 0.5
     assert result["total_chars"] == 5
     assert result["speed_cpm"] == 5
@@ -352,7 +352,7 @@ def test_server_receipt_timing_and_legacy_fields_rejected(app, make_user):
     assert shown["timing_started_at"] is not None
     assert shown["server_elapsed_ms"] is not None
     with app.app_context():
-        row = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
+        row = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
         row.started_at = utcnow() - timedelta(milliseconds=120000)
         # Official timing starts at shown (30s ago), not session creation.
         row.timing_started_at = utcnow() - timedelta(milliseconds=30000)
@@ -455,10 +455,10 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     result = response.get_json()["session"]
     # Competitions and practice use the same cell-level rule: this row has two
     # correct cells; the unanswered second row is excluded.
-    assert result["correct_count"] == 2
-    assert result["answered_count"] == 2
+    assert result["correct_cells"] == 2
+    assert result["scored_cells"] == 2
     assert result["accuracy"] == 1.0
-    assert result["threshold_met"] is True
+    assert result["thresholds_met"] is True
     assert result["accuracy_factor"] == 1.0
     assert result["speed_factor"] == 0.0559
     assert result["score"] == 5.6
@@ -481,7 +481,7 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["raw_score"] == 0.0
     assert result["accuracy"] == 0.5
     assert result["accuracy_factor"] == 0.0
-    assert result["threshold_met"] is False
+    assert result["thresholds_met"] is False
     assert result["score"] == 0
     assert alice.post(f"/api/competitions/{comp_uuid}/finish").status_code == 200
     # Once accepted, a retry is an idempotent read of the recorded result even

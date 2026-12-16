@@ -11,14 +11,14 @@ import threading
 from functools import wraps
 
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 from flask import current_app
 
 from app.extensions import db
 from app.models.bank import BANK_STATUSES, BANK_VISIBILITIES, Question, QuestionBank
 from app.models.competition import Competition
-from app.models.practice import PracticeSession
+from app.models.practice import AnswerSession
 from app.models.user import User
 from app.services import audit_service
 from app.utils import (
@@ -50,7 +50,7 @@ def _bank_serialized(func):
 # Lookup / visibility
 # ---------------------------------------------------------------------------
 
-def get_bank_by_uuid(uuid: str) -> QuestionBank | None:
+def find_bank_by_uuid(uuid: str) -> QuestionBank | None:
     return db.session.scalar(select(QuestionBank).where(QuestionBank.uuid == uuid))
 
 
@@ -64,15 +64,19 @@ def is_available(bank: QuestionBank) -> bool:
     return bank.status == "approved" and bank.visibility == "public"
 
 
-def get_visible_bank(uuid: str, user: User) -> QuestionBank:
-    bank = get_bank_by_uuid(uuid)
+def require_visible_bank(uuid: str, user: User) -> QuestionBank:
+    bank = find_bank_by_uuid(uuid)
     # 404 rather than 403 so private/foreign pools do not leak their existence.
     if bank is None or not can_view(bank, user):
         raise ApiError("BANK_NOT_FOUND", "题库不存在", 404)
     return bank
 
 
-def _page_banks(stmt, page: int, page_size: int, *, include_owner: bool):
+def _paginate_banks(stmt, page: int, page_size: int, *, include_owner: bool):
+    if include_owner:
+        # to_dict(include_owner=True) reads ``bank.owner`` for every row; load
+        # them all in one query rather than one SELECT per bank.
+        stmt = stmt.options(selectinload(QuestionBank.owner))
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.session.scalars(stmt.offset((page - 1) * page_size).limit(page_size)).all()
     items = [
@@ -87,7 +91,7 @@ def list_available(page: int, page_size: int) -> dict:
         .where(QuestionBank.status == "approved", QuestionBank.visibility == "public")
         .order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc())
     )
-    return _page_banks(stmt, page, page_size, include_owner=True)
+    return _paginate_banks(stmt, page, page_size, include_owner=True)
 
 
 def list_mine(user: User, page: int, page_size: int) -> dict:
@@ -96,7 +100,7 @@ def list_mine(user: User, page: int, page_size: int) -> dict:
         .where(QuestionBank.owner_id == user.id)
         .order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc())
     )
-    return _page_banks(stmt, page, page_size, include_owner=False)
+    return _paginate_banks(stmt, page, page_size, include_owner=False)
 
 
 def list_visible(user: User, page: int, page_size: int) -> dict:
@@ -114,7 +118,7 @@ def list_visible(user: User, page: int, page_size: int) -> dict:
         )
         .order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc())
     )
-    return _page_banks(stmt, page, page_size, include_owner=True)
+    return _paginate_banks(stmt, page, page_size, include_owner=True)
 
 
 def list_competition_sets() -> list[dict]:
@@ -126,6 +130,7 @@ def list_competition_sets() -> list[dict]:
             QuestionBank.visibility == "public",
             QuestionBank.is_competition_set.is_(True),
         )
+        .options(selectinload(QuestionBank.owner))
         .order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc())
     )
     rows = db.session.scalars(stmt).all()
@@ -139,7 +144,7 @@ def list_for_admin(status: str | None, page: int, page_size: int) -> dict:
             raise ApiError("VALIDATION_ERROR", "status 参数不合法", 400)
         stmt = stmt.where(QuestionBank.status == status)
     stmt = stmt.order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc())
-    return _page_banks(stmt, page, page_size, include_owner=True)
+    return _paginate_banks(stmt, page, page_size, include_owner=True)
 
 
 # ---------------------------------------------------------------------------
@@ -170,11 +175,11 @@ def _clean_visibility(value) -> str:
 
 @_bank_serialized
 def create_bank(
-    owner: User, *, name, description=None, visibility=None, columns=None
+    user: User, *, name, description=None, visibility=None, columns=None
 ) -> QuestionBank:
     quota = current_app.config.get("MAX_BANKS_PER_USER", 20)
     current = db.session.scalar(
-        select(func.count(QuestionBank.id)).where(QuestionBank.owner_id == owner.id)
+        select(func.count(QuestionBank.id)).where(QuestionBank.owner_id == user.id)
     ) or 0
     if current >= quota:
         raise ApiError(
@@ -185,7 +190,7 @@ def create_bank(
         description=_clean_description(description),
         visibility=_clean_visibility(visibility),
         columns=clean_columns(columns),
-        owner_id=owner.id,
+        owner_id=user.id,
         status="draft",
     )
     db.session.add(bank)
@@ -247,8 +252,8 @@ def delete_bank(bank: QuestionBank, user: User) -> None:
         # Keep history readable: detach sessions/competitions but leave the
         # bank_name snapshots and the participants' answer snapshots intact.
         db.session.execute(
-            PracticeSession.__table__.update()
-            .where(PracticeSession.bank_id == bank.id)
+            AnswerSession.__table__.update()
+            .where(AnswerSession.bank_id == bank.id)
             .values(bank_id=None)
         )
         db.session.execute(

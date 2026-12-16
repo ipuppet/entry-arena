@@ -14,7 +14,7 @@ from app.models.user import User
 from app.rate_limit import limiter_from_app
 from app.realtime import revoke_user_sockets
 from app.services import audit_service, bank_service
-from app.utils import ApiError, clean_password, get_pagination, json_body, paginated
+from app.utils import ApiError, clean_password, parse_pagination, json_body, paginated
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -51,7 +51,7 @@ def admin_required(func):
 @admin_required
 def list_banks():
     status = request.args.get("status")
-    page, page_size = get_pagination()
+    page, page_size = parse_pagination()
     return jsonify(bank_service.list_for_admin(status, page, page_size))
 
 
@@ -59,7 +59,7 @@ def list_banks():
 @login_required
 @admin_required
 def get_bank(uuid: str):
-    bank = bank_service.get_bank_by_uuid(uuid)
+    bank = bank_service.find_bank_by_uuid(uuid)
     if bank is None:
         raise ApiError("BANK_NOT_FOUND", "题库不存在", 404)
     return jsonify(
@@ -75,7 +75,7 @@ def get_bank(uuid: str):
 @login_required
 @admin_required
 def review_bank(uuid: str):
-    bank = bank_service.get_bank_by_uuid(uuid)
+    bank = bank_service.find_bank_by_uuid(uuid)
     if bank is None:
         raise ApiError("BANK_NOT_FOUND", "题库不存在", 404)
     data = json_body()
@@ -88,7 +88,7 @@ def review_bank(uuid: str):
 @admin_required
 def set_competition_set(uuid: str):
     """Admin designates/unmarks an approved public bank as a competition set."""
-    bank = bank_service.get_bank_by_uuid(uuid)
+    bank = bank_service.find_bank_by_uuid(uuid)
     if bank is None:
         raise ApiError("BANK_NOT_FOUND", "题库不存在", 404)
     data = json_body()
@@ -112,7 +112,7 @@ def set_competition_set(uuid: str):
 @login_required
 @admin_required
 def list_users():
-    page, page_size = get_pagination()
+    page, page_size = parse_pagination()
     q = (request.args.get("q") or "").strip()
     stmt = select(User)
     if q:
@@ -268,7 +268,7 @@ def reset_user_password(uuid: str):
 @login_required
 @admin_required
 def list_audit_logs():
-    page, page_size = get_pagination()
+    page, page_size = parse_pagination()
     action = (request.args.get("action") or "").strip() or None
     target_type = (request.args.get("target_type") or "").strip() or None
     return jsonify(audit_service.list_logs(page, page_size, action, target_type))

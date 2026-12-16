@@ -3,12 +3,30 @@
 from __future__ import annotations
 
 import uuid as uuid_lib
+from datetime import timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import column_property
 
 from app.extensions import db
 from app.utils import to_iso, utcnow
 
-COMPETITION_STATUSES = ("draft", "open", "running", "finished")
-PARTICIPANT_STATUSES = ("joined", "in_progress", "finished", "abandoned")
+# Scoring fields mirrored from the linked AnswerSession when an attempt is
+# finalized.  Keeping the list in one place means a newly added scoring column
+# can never be copied in one write path and forgotten in another.
+PARTICIPANT_SCORING_FIELDS = (
+    "score",
+    "raw_score",
+    "speed_cpm",
+    "accuracy",
+    "weighted_speed_cpm",
+    "speed_factor",
+    "accuracy_factor",
+    "duration_ms",
+    "scored_cells",
+    "correct_cells",
+    "total_cells",
+)
 
 
 class Competition(db.Model):
@@ -45,6 +63,10 @@ class Competition(db.Model):
     # preference, True/False lets the creator allow or forbid going back to
     # edit an already committed row.
     allow_answer_revision = db.Column(db.Boolean, nullable=True, default=None)
+    # Countdown in seconds from ``started_at``.  0 means the room has no time
+    # limit.  When the deadline is reached the server force-submits every
+    # in-progress attempt and closes the competition.
+    countdown_seconds = db.Column(db.Integer, nullable=False, default=0)
     started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
@@ -58,13 +80,15 @@ class Competition(db.Model):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="CompetitionParticipant.id",
-        lazy="selectin",
     )
-    sessions = db.relationship("PracticeSession", back_populates="competition")
+    sessions = db.relationship("AnswerSession", back_populates="competition")
 
     @property
-    def participant_count(self) -> int:
-        return len(self.participants)
+    def deadline_at(self):
+        """Scheduled end of the countdown, or None when the room is untimed."""
+        if not self.countdown_seconds or self.started_at is None:
+            return None
+        return self.started_at + timedelta(seconds=int(self.countdown_seconds))
 
     def to_dict(
         self, include_bank: bool = False, include_join_code: bool = False
@@ -83,6 +107,8 @@ class Competition(db.Model):
             "min_accuracy": self.min_accuracy,
             "show_error_hints": self.show_error_hints,
             "allow_answer_revision": self.allow_answer_revision,
+            "countdown_seconds": self.countdown_seconds or 0,
+            "deadline_at": to_iso(self.deadline_at),
             "columns": [dict(column) for column in (self.columns or [])],
             "bank_uuid": self.bank.uuid if self.bank else None,
             "bank_name": self.bank_name,
@@ -146,7 +172,7 @@ class CompetitionParticipant(db.Model):
     )
     session_id = db.Column(
         db.Integer,
-        db.ForeignKey("practice_sessions.id", ondelete="SET NULL"),
+        db.ForeignKey("answer_sessions.id", ondelete="SET NULL"),
         nullable=True,
     )
     status = db.Column(db.String(16), nullable=False, default="joined")
@@ -158,15 +184,15 @@ class CompetitionParticipant(db.Model):
     speed_factor = db.Column(db.Float, nullable=True)
     accuracy_factor = db.Column(db.Float, nullable=True)
     duration_ms = db.Column(db.Integer, nullable=True)
-    answered_count = db.Column(db.Integer, nullable=True)
-    correct_count = db.Column(db.Integer, nullable=True)
-    total_count = db.Column(db.Integer, nullable=True)
+    scored_cells = db.Column(db.Integer, nullable=True)
+    correct_cells = db.Column(db.Integer, nullable=True)
+    total_cells = db.Column(db.Integer, nullable=True)
     joined_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     finished_at = db.Column(db.DateTime, nullable=True)
 
     competition = db.relationship("Competition", back_populates="participants")
     user = db.relationship("User")
-    session = db.relationship("PracticeSession")
+    session = db.relationship("AnswerSession")
 
     def to_dict(self, include_user: bool = False, rank: int | None = None) -> dict:
         data = {
@@ -180,9 +206,9 @@ class CompetitionParticipant(db.Model):
             "speed_factor": self.speed_factor,
             "accuracy_factor": self.accuracy_factor,
             "duration_ms": self.duration_ms,
-            "answered_count": self.answered_count,
-            "correct_count": self.correct_count,
-            "total_count": self.total_count,
+            "scored_cells": self.scored_cells,
+            "correct_cells": self.correct_cells,
+            "total_cells": self.total_cells,
             "joined_at": to_iso(self.joined_at),
             "finished_at": to_iso(self.finished_at),
         }
@@ -197,5 +223,26 @@ class CompetitionParticipant(db.Model):
             }
         return data
 
+    def copy_scoring_from_session(self, session) -> None:
+        """Mirror the finalized attempt's scoring snapshot onto this participant.
+
+        Single write path for the denormalized leaderboard columns: callers
+        never assign these fields one by one.
+        """
+        for name in PARTICIPANT_SCORING_FIELDS:
+            setattr(self, name, getattr(session, name))
+        self.finished_at = session.finished_at
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<CompetitionParticipant competition={self.competition_id} user={self.user_id} {self.status}>"
+
+
+# Correlated COUNT subquery: competition lists need the participant total but
+# never the participant rows themselves.  `len(self.participants)` would make
+# the selectin loader hydrate every participant for every listed competition.
+Competition.participant_count = column_property(
+    select(func.count(CompetitionParticipant.id))
+    .where(CompetitionParticipant.competition_id == Competition.id)
+    .correlate_except(CompetitionParticipant)
+    .scalar_subquery()
+)

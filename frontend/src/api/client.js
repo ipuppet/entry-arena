@@ -7,9 +7,9 @@ import { notify } from '../notify'
 // setting: keep `/api` when a reverse proxy maps it to Flask, or use an
 // absolute URL such as https://api.example.com/api for a separate API host.
 const rawApiBase = (import.meta.env.VITE_API_BASE_URL || '/api').trim()
-export const API_BASE_URL = (rawApiBase || '/api').replace(/\/+$/, '')
+const API_BASE_URL = (rawApiBase || '/api').replace(/\/+$/, '')
 
-export function apiUrl(path) {
+function apiUrl(path) {
   const suffix = path.startsWith('/') ? path : `/${path}`
   return `${API_BASE_URL}${suffix}`
 }

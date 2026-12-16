@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import api from '../../api/client'
-import { formatDateTime, statusLabel } from '../../utils/format'
+import { bankStatusLabel, formatDateTime } from '../../utils/format'
 import PaginationBar from '../../components/PaginationBar.vue'
 import { usePagination } from '../../composables/usePagination'
 
@@ -15,16 +15,16 @@ const statusOptions = [
 ]
 
 const items = ref([])
-const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+const { isLoading, page, pagination, load, goPage, setFirstPage } = usePagination(async (p) => {
   const params = { page: p, page_size: 10 }
   if (statusFilter.value) params.status = statusFilter.value
   const { data } = await api.get('/admin/banks', { params })
   items.value = data.items
   return data.pagination
-}, { fallbackOnEmptyPage: true })
+})
 
-function changeFilter() {
-  resetPage()
+function applyFilter() {
+  setFirstPage()
   load()
 }
 
@@ -39,14 +39,14 @@ onMounted(load)
         <p>审核通过后公开题库对全体用户可见并可开始练习；驳回必须填写原因。</p>
       </div>
       <div class="actions">
-        <select v-model="statusFilter" class="select" style="width: 140px" @change="changeFilter">
+        <select v-model="statusFilter" class="select" style="width: 140px" @change="applyFilter">
           <option v-for="opt in statusOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
       </div>
     </div>
 
     <div class="card">
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="items.length === 0" class="empty">没有符合条件的题库。</div>
       <div v-else class="table-wrap">
         <table class="table">
@@ -71,7 +71,7 @@ onMounted(load)
                 <div class="muted small">{{ bank.owner?.username }} · {{ bank.owner?.branch }}</div>
               </td>
               <td class="num text-right">{{ bank.question_count }}</td>
-              <td><span class="tag" :class="`tag-${bank.status}`">{{ statusLabel(bank.status) }}</span></td>
+              <td><span class="tag" :class="`tag-${bank.status}`">{{ bankStatusLabel(bank.status) }}</span></td>
               <td class="num small muted">{{ formatDateTime(bank.updated_at) }}</td>
               <td class="text-right">
                 <RouterLink

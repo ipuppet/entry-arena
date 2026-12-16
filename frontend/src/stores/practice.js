@@ -4,14 +4,14 @@ import { notify } from '../notify'
 import { countCharacters } from '../utils/format'
 
 const STORAGE_PREFIX = 'entry-arena.practice.'
-const CACHE_VERSION = 2
+const CACHE_VERSION = 3
 const SYNC_TIMEOUT_MS = 8000
 
 // One in-flight sync pipeline per page. Requests are serialized so a checkpoint
 // and the terminal finish can never race over the same chain sequence.
 let syncPromise = null
-let retryAt = 0
-let retryDelay = 1000
+let retryAtMs = 0
+let retryDelayMs = 1000
 let lastNotifiedMessage = ''
 
 function storageKey(uuid) {
@@ -46,10 +46,14 @@ function normalizeColumns(columns) {
 }
 
 function normalizeEntry(a) {
+  // Server answers use snake_case; cached local entries use camelCase. Accept
+  // both so pre-v3 caches still resume.
+  const inputValues = a.inputValues ?? a.input_values
+  const fieldsCorrect = a.fieldsCorrect ?? a.fields_correct
   return {
-    input_values: Array.isArray(a.input_values) ? a.input_values.map((v) => v ?? '') : [],
-    fields_correct: Array.isArray(a.fields_correct) ? a.fields_correct.map(Boolean) : [],
-    elapsedMs: a.elapsed_ms ?? null,
+    inputValues: Array.isArray(inputValues) ? inputValues.map((v) => v ?? '') : [],
+    fieldsCorrect: Array.isArray(fieldsCorrect) ? fieldsCorrect.map(Boolean) : [],
+    elapsedMs: a.elapsedMs ?? a.elapsed_ms ?? null,
   }
 }
 
@@ -57,11 +61,12 @@ function normalizeDraft(raw, questions, columns) {
   if (!raw || typeof raw !== 'object') return null
   const seq = Number(raw.seq)
   if (!questions.some((q) => q.seq === seq)) return null
-  if (!Array.isArray(raw.input_values)) return null
+  const values = raw.inputValues ?? raw.input_values
+  if (!Array.isArray(values)) return null
   return {
     seq,
-    input_values: Array.from({ length: columns.length }, (_, index) =>
-      raw.input_values[index] == null ? '' : String(raw.input_values[index])
+    inputValues: Array.from({ length: columns.length }, (_, index) =>
+      values[index] == null ? '' : String(values[index])
     ),
     activeField: Number.isInteger(raw.activeField) ? raw.activeField : 0,
   }
@@ -103,42 +108,41 @@ export const usePracticeStore = defineStore('practice', {
     session: null,
     columns: [], // [{ key, header }]
     questions: [], // [{ seq, values: string[] }]
-    entries: {}, // seq -> { input_values: string[], fields_correct: boolean[], elapsedMs }
+    entries: {}, // seq -> { inputValues: string[], fieldsCorrect: boolean[], elapsedMs }
     editingSeq: null, // previously answered row currently being edited
-    draft: null, // { seq, input_values: string[], activeField } current row typed locally
+    draft: null, // { seq, inputValues: string[], activeField } current row typed locally
     result: null, // finished session returned by the server
-    loading: false,
+    isLoading: false,
 
-    timingReady: false,
+    isTimingReady: false,
     clockBaseElapsedMs: 0,
     clockAnchorPerfMs: null,
     // Local display freeze only, never sent as official elapsed time. A non-null
     // value means the attempt is completed locally and the finish is pending.
     completedElapsedMs: null,
-    finishPending: false,
+    isFinishPending: false,
 
     checkpoint: defaultCheckpoint(), // last server-acked chain head
     outbox: null, // pending checkpoint payload kept byte-for-byte for idempotent retry
-    checkpointDirty: false,
-    syncing: false,
-    syncOffline: false,
+    isCheckpointDirty: false,
+    isSyncOffline: false,
     syncError: '',
   }),
   getters: {
-    // Progress is measured in question rows.  The API's total_count/answered_count
+    // Progress is measured in question rows.  The API's total_cells/scored_cells
     // are scoring cells, so derive the row total from the loaded question list.
-    total: (state) => state.questions.length,
+    totalRows: (state) => state.questions.length,
     answeredList(state) {
       return Object.entries(state.entries)
         .map(([seq, entry]) => ({ seq: Number(seq), ...entry }))
         .sort((a, b) => a.seq - b.seq)
     },
-    answeredCount() {
+    answeredRows() {
       return this.answeredList.length
     },
     correctCount() {
       return this.answeredList.reduce(
-        (sum, entry) => sum + (entry.fields_correct || []).filter(Boolean).length,
+        (sum, entry) => sum + (entry.fieldsCorrect || []).filter(Boolean).length,
         0
       )
     },
@@ -150,7 +154,7 @@ export const usePracticeStore = defineStore('practice', {
         const targets = question?.values || []
         return (
           sum +
-          (entry.input_values || []).reduce(
+          (entry.inputValues || []).reduce(
             (cellSum, value, index) =>
               cellSum +
               Math.min(
@@ -172,7 +176,7 @@ export const usePracticeStore = defineStore('practice', {
     elapsedAt(perfNow = performance.now()) {
       if (this.result) return this.result.duration_ms
       if (this.completedElapsedMs !== null) return this.completedElapsedMs
-      if (!this.timingReady || this.clockAnchorPerfMs === null) return 0
+      if (!this.isTimingReady || this.clockAnchorPerfMs === null) return 0
       return Math.max(
         0,
         Math.round(
@@ -189,8 +193,8 @@ export const usePracticeStore = defineStore('practice', {
       this.clockAnchorPerfMs = performance.now()
     },
     _resetRetry() {
-      retryAt = 0
-      retryDelay = 1000
+      retryAtMs = 0
+      retryDelayMs = 1000
       lastNotifiedMessage = ''
     },
     _isCurrent(uuid) {
@@ -200,7 +204,7 @@ export const usePracticeStore = defineStore('practice', {
         !this.result
       )
     },
-    reset() {
+    resetLocal() {
       this.session = null
       this.columns = []
       this.questions = []
@@ -208,16 +212,15 @@ export const usePracticeStore = defineStore('practice', {
       this.editingSeq = null
       this.draft = null
       this.result = null
-      this.timingReady = false
+      this.isTimingReady = false
       this.clockBaseElapsedMs = 0
       this.clockAnchorPerfMs = null
       this.completedElapsedMs = null
-      this.finishPending = false
+      this.isFinishPending = false
       this.checkpoint = defaultCheckpoint()
       this.outbox = null
-      this.checkpointDirty = false
-      this.syncing = false
-      this.syncOffline = false
+      this.isCheckpointDirty = false
+      this.isSyncOffline = false
       this.syncError = ''
       this._resetRetry()
     },
@@ -230,12 +233,12 @@ export const usePracticeStore = defineStore('practice', {
         questions: this.questions,
         entries: this.entries,
         draft: this.draft,
-        timingReady: this.timingReady,
+        isTimingReady: this.isTimingReady,
         completedElapsedMs: this.completedElapsedMs,
-        finishPending: this.finishPending,
+        isFinishPending: this.isFinishPending,
         checkpoint: this.checkpoint,
         outbox: this.outbox,
-        checkpointDirty: this.checkpointDirty,
+        isCheckpointDirty: this.isCheckpointDirty,
         localElapsedMs: this.elapsedAt(),
         savedAtMs: Date.now(),
       }
@@ -259,15 +262,15 @@ export const usePracticeStore = defineStore('practice', {
       this.editingSeq = null
       this.draft = null
       this.completedElapsedMs = null
-      this.finishPending = false
+      this.isFinishPending = false
       this.result = null
-      this.timingReady = false
+      this.isTimingReady = false
       this.clockBaseElapsedMs = 0
       this.clockAnchorPerfMs = null
       this.checkpoint = defaultCheckpoint()
       this.outbox = null
-      this.checkpointDirty = false
-      this.syncOffline = false
+      this.isCheckpointDirty = false
+      this.isSyncOffline = false
       this.syncError = ''
       this._resetRetry()
       this.persist()
@@ -279,7 +282,7 @@ export const usePracticeStore = defineStore('practice', {
       this.setSession(data.session, data.questions, data.columns)
       return data.session.uuid
     },
-    _restoreLocalFromServerCache(session, raw) {
+    _applyCachedProgressToServerSession(session, raw) {
       // Entries are always restored (including caches written before version 2).
       if (raw && raw.entries && typeof raw.entries === 'object') {
         for (const [seq, entry] of Object.entries(raw.entries)) {
@@ -288,18 +291,18 @@ export const usePracticeStore = defineStore('practice', {
           }
         }
       }
-      const v2 = raw && raw.version === CACHE_VERSION
-      const rawDraft = v2 ? normalizeDraft(raw.draft, this.questions, this.columns) : null
-      const rawCompleted = v2 && Number.isFinite(raw.completedElapsedMs)
+      const hasCurrentCache = raw && (raw.version === CACHE_VERSION || raw.version === 2)
+      const rawDraft = hasCurrentCache ? normalizeDraft(raw.draft, this.questions, this.columns) : null
+      const rawCompleted = hasCurrentCache && Number.isFinite(raw.completedElapsedMs)
         ? Math.max(0, Math.round(raw.completedElapsedMs))
         : null
-      this.timingReady = Boolean(session.timing_started_at)
-      this.completedElapsedMs = this.timingReady ? rawCompleted : null
-      this.finishPending = Boolean(
-        this.timingReady && this.completedElapsedMs !== null && raw.finishPending
+      this.isTimingReady = Boolean(session.timing_started_at)
+      this.completedElapsedMs = this.isTimingReady ? rawCompleted : null
+      this.isFinishPending = Boolean(
+        this.isTimingReady && this.completedElapsedMs !== null && (raw?.isFinishPending ?? raw?.finishPending)
       )
-      this.draft = this.finishPending ? null : rawDraft
-      if (this.timingReady) {
+      this.draft = this.isFinishPending ? null : rawDraft
+      if (this.isTimingReady) {
         if (this.completedElapsedMs === null) {
           this._anchorClock(session.server_elapsed_ms)
         }
@@ -309,24 +312,26 @@ export const usePracticeStore = defineStore('practice', {
         : 0
       const serverHash = session.checkpoint_hash || ''
       this.checkpoint = { seq: serverSeq, hash: serverHash }
-      const candidate = v2 && validOutbox(raw.outbox) ? raw.outbox : null
+      const candidate = hasCurrentCache && validOutbox(raw.outbox) ? raw.outbox : null
       // If the server already accepted the outbox payload but its ack was lost,
       // the outbox seq equals the server head. Resending it is idempotent and
       // returns the same receipt. If the server is one behind, it is still the
       // next segment as long as its prev_hash matches the server head.
       const keepOutbox =
-        this.timingReady &&
+        this.isTimingReady &&
         candidate &&
         ((serverSeq > 0 && candidate.seq === serverSeq) ||
           (candidate.seq === serverSeq + 1 && candidate.prev_hash === serverHash))
       this.outbox = keepOutbox ? candidate : null
-      if (!this.outbox && !this.finishPending) {
-        this.checkpointDirty =
-          Boolean(v2 && raw.checkpointDirty) ||
-          this.answeredCount > 0 ||
+      if (!this.outbox && !this.isFinishPending) {
+        this.isCheckpointDirty =
+          Boolean(hasCurrentCache && (raw.isCheckpointDirty ?? raw.checkpointDirty)) ||
+          this.answeredRows > 0 ||
           this.draft !== null
       } else {
-        this.checkpointDirty = this.outbox ? Boolean(v2 && raw.checkpointDirty) : false
+        this.isCheckpointDirty = this.outbox
+          ? Boolean(hasCurrentCache && (raw.isCheckpointDirty ?? raw.checkpointDirty))
+          : false
       }
     },
     _restoreOfflineCache(uuid) {
@@ -354,27 +359,26 @@ export const usePracticeStore = defineStore('practice', {
       }
       this.editingSeq = null
       this.result = null
-      this.editingSeq = null
-      this.timingReady = Boolean(raw.timingReady)
+      this.isTimingReady = Boolean(raw.isTimingReady ?? raw.timingReady)
       const rawCompleted = Number.isFinite(raw.completedElapsedMs)
         ? Math.max(0, Math.round(raw.completedElapsedMs))
         : null
-      this.completedElapsedMs = this.timingReady ? rawCompleted : null
-      this.finishPending = Boolean(
-        this.timingReady && this.completedElapsedMs !== null && raw.finishPending
+      this.completedElapsedMs = this.isTimingReady ? rawCompleted : null
+      this.isFinishPending = Boolean(
+        this.isTimingReady && this.completedElapsedMs !== null && (raw?.isFinishPending ?? raw?.finishPending)
       )
-      this.draft = this.finishPending
+      this.draft = this.isFinishPending
         ? null
         : normalizeDraft(raw.draft, this.questions, this.columns)
       this.checkpoint = {
         seq: Number.isInteger(raw.checkpoint?.seq) ? raw.checkpoint.seq : 0,
         hash: typeof raw.checkpoint?.hash === 'string' ? raw.checkpoint.hash : '',
       }
-      this.outbox = raw.version === CACHE_VERSION && validOutbox(raw.outbox)
+      this.outbox = (raw.version === CACHE_VERSION || raw.version === 2) && validOutbox(raw.outbox)
         ? raw.outbox
         : null
-      this.checkpointDirty = Boolean(raw.checkpointDirty)
-      if (this.timingReady) {
+      this.isCheckpointDirty = Boolean(raw.isCheckpointDirty ?? raw.checkpointDirty)
+      if (this.isTimingReady) {
         if (this.completedElapsedMs === null) {
           // No server round trip while offline: continue from the cached local
           // estimate using the wall gap since the last save. Display only.
@@ -386,12 +390,12 @@ export const usePracticeStore = defineStore('practice', {
           this.clockAnchorPerfMs = performance.now()
         }
       }
-      this.syncOffline = true
+      this.isSyncOffline = true
       this.syncError = ''
       return true
     },
     async load(uuid) {
-      this.loading = true
+      this.isLoading = true
       let data
       try {
         const response = await api.get(`/practice/sessions/${uuid}`, {
@@ -403,16 +407,16 @@ export const usePracticeStore = defineStore('practice', {
         if (!error.response && this._restoreOfflineCache(uuid)) {
           // The cached attempt is usable immediately; the sync loop will
           // reconcile with the server as soon as the network returns.
-          this.loading = false
+          this.isLoading = false
           return this.session
         }
         if (!error.response || error.response.status >= 500) {
-          this.syncOffline = true
+          this.isSyncOffline = true
           notify('网络异常，练习暂未加载；恢复后请重试', 'error')
         } else {
           notify(error.apiMessage || '练习加载失败', 'error')
         }
-        this.loading = false
+        this.isLoading = false
         throw error
       }
       try {
@@ -426,20 +430,20 @@ export const usePracticeStore = defineStore('practice', {
         this.editingSeq = null
         this.draft = null
         this.completedElapsedMs = null
-        this.finishPending = false
+        this.isFinishPending = false
         this.result = session.status === 'finished' ? session : null
-        this.timingReady = false
+        this.isTimingReady = false
         this.clockBaseElapsedMs = 0
         this.clockAnchorPerfMs = null
         this.checkpoint = defaultCheckpoint()
         this.outbox = null
-        this.checkpointDirty = false
-        this.syncOffline = false
+        this.isCheckpointDirty = false
+        this.isSyncOffline = false
         this.syncError = ''
         this._resetRetry()
         if (session.status === 'in_progress') {
           const raw = readCache(uuid)
-          this._restoreLocalFromServerCache(session, raw)
+          this._applyCachedProgressToServerSession(session, raw)
           for (const a of session.answers || []) {
             if (a.answered && !(a.seq in this.entries)) {
               this.entries[a.seq] = normalizeEntry(a)
@@ -451,25 +455,25 @@ export const usePracticeStore = defineStore('practice', {
         }
         return session
       } finally {
-        this.loading = false
+        this.isLoading = false
       }
     },
     _snapshot() {
       const entries = this.answeredList.map((entry) => ({
         seq: entry.seq,
-        inputs: [...(entry.input_values || [])],
+        inputs: [...(entry.inputValues || [])],
         elapsed_ms: entry.elapsedMs ?? null,
       }))
       let draft = null
       if (
         this.draft &&
-        this.timingReady &&
+        this.isTimingReady &&
         this.completedElapsedMs === null &&
         this.questions.some((q) => q.seq === this.draft.seq)
       ) {
         draft = {
           seq: this.draft.seq,
-          inputs: [...(this.draft.input_values || [])],
+          inputs: [...(this.draft.inputValues || [])],
         }
       }
       return { entries, draft }
@@ -484,7 +488,7 @@ export const usePracticeStore = defineStore('practice', {
     _makeFinishPayload() {
       const answers = this.answeredList.map((entry) => ({
         seq: entry.seq,
-        inputs: [...(entry.input_values || [])],
+        inputs: [...(entry.inputValues || [])],
         elapsed_ms: entry.elapsedMs ?? null,
       }))
       return {
@@ -504,8 +508,8 @@ export const usePracticeStore = defineStore('practice', {
     },
     _applyShown(session) {
       this._mergeSessionMeta(session)
-      this.timingReady = Boolean(session.timing_started_at)
-      if (this.timingReady) this._anchorClock(session.server_elapsed_ms)
+      this.isTimingReady = Boolean(session.timing_started_at)
+      if (this.isTimingReady) this._anchorClock(session.server_elapsed_ms)
     },
     _applyFinished(session) {
       const uuid = session.uuid
@@ -514,11 +518,11 @@ export const usePracticeStore = defineStore('practice', {
       this.editingSeq = null
       this.draft = null
       this.completedElapsedMs = null
-      this.finishPending = false
+      this.isFinishPending = false
       this.outbox = null
-      this.checkpointDirty = false
+      this.isCheckpointDirty = false
       this.result = session
-      this.syncOffline = false
+      this.isSyncOffline = false
       this.syncError = ''
       this._resetRetry()
       removeCache(uuid)
@@ -552,13 +556,13 @@ export const usePracticeStore = defineStore('practice', {
       } else {
         this.draft = {
           seq,
-          input_values: Array.from({ length: this.columns.length }, (_, index) =>
+          inputValues: Array.from({ length: this.columns.length }, (_, index) =>
             values?.[index] == null ? '' : String(values[index])
           ),
           activeField: Number.isInteger(activeField) ? activeField : 0,
         }
       }
-      this.checkpointDirty = true
+      this.isCheckpointDirty = true
       this.persist()
     },
     record(seq, values, elapsedMs) {
@@ -570,23 +574,23 @@ export const usePracticeStore = defineStore('practice', {
       const inputValues = (values || []).map((v) => (v == null ? '' : String(v)))
       const fieldsCorrect = q.values.map((target, index) => target === inputValues[index])
       this.entries[seq] = {
-        input_values: inputValues,
-        fields_correct: fieldsCorrect,
+        inputValues,
+        fieldsCorrect,
         elapsedMs,
       }
       if (this.editingSeq === seq) this.editingSeq = null
-      this.checkpointDirty = true
+      this.isCheckpointDirty = true
       this.persist()
     },
     markCompleted(elapsedMs) {
       if (this.completedElapsedMs !== null || this.result) return
       const value = Number.isFinite(elapsedMs) ? elapsedMs : this.elapsedAt()
       this.completedElapsedMs = Math.max(0, Math.round(value))
-      this.finishPending = true
+      this.isFinishPending = true
       // The terminal checkpoint is part of finish; no further progress
       // checkpoints are generated, but an already-sent outbox is retried first.
       this.draft = null
-      this.checkpointDirty = false
+      this.isCheckpointDirty = false
       this.persist()
       this.syncNow()
     },
@@ -604,13 +608,13 @@ export const usePracticeStore = defineStore('practice', {
     async syncNow(force = false) {
       if (!this.session || this.session.status !== 'in_progress' || this.result) return null
       if (syncPromise) return syncPromise
-      if (!force && Date.now() < retryAt) return null
+      if (!force && Date.now() < retryAtMs) return null
       if (this.syncError) return null
       const hasWork =
-        !this.timingReady ||
+        !this.isTimingReady ||
         Boolean(this.outbox) ||
-        this.finishPending ||
-        this.checkpointDirty
+        this.isFinishPending ||
+        this.isCheckpointDirty
       if (!hasWork) return null
       const promise = this._runSync()
         .catch(() => {
@@ -618,20 +622,18 @@ export const usePracticeStore = defineStore('practice', {
           // background retry become an unhandled rejection.
         })
         .finally(() => {
-          this.syncing = false
-          if (syncPromise === promise) syncPromise = null
+              if (syncPromise === promise) syncPromise = null
         })
       syncPromise = promise
-      this.syncing = true
       return promise
     },
     _scheduleRetry(error, uuid) {
       if (!this._isCurrent(uuid)) return
       if (!error.response) {
-        this.syncOffline = true
+        this.isSyncOffline = true
       }
-      retryAt = Date.now() + retryDelay
-      retryDelay = Math.min(10000, Math.max(1000, retryDelay * 2))
+      retryAtMs = Date.now() + retryDelayMs
+      retryDelayMs = Math.min(10000, Math.max(1000, retryDelayMs * 2))
       const message = error.apiMessage || ''
       if (message && message !== lastNotifiedMessage) {
         lastNotifiedMessage = message
@@ -641,12 +643,45 @@ export const usePracticeStore = defineStore('practice', {
     },
     async _reconcile(error, uuid) {
       if (!this._isCurrent(uuid)) return
+      const code = error?.apiCode
+      // The countdown may have run out while a checkpoint/finish request was
+      // in flight.  Look at the server session first: it may already be
+      // force-submitted (show that result) or still be waiting for the
+      // deadline worker (keep retrying instead of dead-ending in syncError).
+      if (code === 'COMPETITION_FINISHED') {
+        let data
+        try {
+          const response = await api.get(`/practice/sessions/${uuid}`, {
+            silent: true,
+            timeout: SYNC_TIMEOUT_MS,
+          })
+          data = response.data
+        } catch (fetchError) {
+          this._scheduleRetry(fetchError, uuid)
+          return
+        }
+        if (!this._isCurrent(uuid)) return
+        const server = data.session
+        if (server.status === 'finished') {
+          this._applyFinished(server)
+          return
+        }
+        if (server.status === 'in_progress') {
+          this._mergeSessionMeta(server)
+          this._resetRetry()
+          retryAtMs = Date.now() + 250
+          this.isSyncOffline = false
+          this.syncError = ''
+          this.persist()
+          return
+        }
+      }
       if (
-        error?.apiCode &&
-        ['COMPETITION_FINISHED', 'SESSION_NOT_ACTIVE', 'FORBIDDEN'].includes(error.apiCode)
+        code &&
+        ['COMPETITION_FINISHED', 'SESSION_NOT_ACTIVE', 'FORBIDDEN'].includes(code)
       ) {
         this.syncError = error.apiMessage || '本次答题已失效，无法继续提交'
-        this.syncOffline = false
+        this.isSyncOffline = false
         this.persist()
         return
       }
@@ -670,7 +705,7 @@ export const usePracticeStore = defineStore('practice', {
       if (server.status !== 'in_progress') {
         this._mergeSessionMeta(server)
         this.syncError = error?.apiMessage || '本次答题已失效，无法继续提交'
-        this.syncOffline = false
+        this.isSyncOffline = false
         this.persist()
         return
       }
@@ -683,15 +718,15 @@ export const usePracticeStore = defineStore('practice', {
         hash: server.checkpoint_hash || '',
       }
       this.outbox = null
-      this.timingReady = Boolean(server.timing_started_at)
-      if (this.timingReady && this.completedElapsedMs === null) {
+      this.isTimingReady = Boolean(server.timing_started_at)
+      if (this.isTimingReady && this.completedElapsedMs === null) {
         this._anchorClock(server.server_elapsed_ms)
       }
-      this.checkpointDirty = !this.finishPending &&
-        (this.answeredCount > 0 || this.draft !== null)
+      this.isCheckpointDirty = !this.isFinishPending &&
+        (this.answeredRows > 0 || this.draft !== null)
       this._resetRetry()
-      retryAt = Date.now() + 250
-      this.syncOffline = false
+      retryAtMs = Date.now() + 250
+      this.isSyncOffline = false
       this.syncError = ''
       this.persist()
     },
@@ -709,7 +744,7 @@ export const usePracticeStore = defineStore('practice', {
       let loops = 0
       while (loops < 8 && this._isCurrent(uuid)) {
         loops += 1
-        if (!this.timingReady) {
+        if (!this.isTimingReady) {
           let data
           try {
             const response = await api.post(
@@ -724,7 +759,7 @@ export const usePracticeStore = defineStore('practice', {
           }
           if (!this._isCurrent(uuid)) return
           this._resetRetry()
-          this.syncOffline = false
+          this.isSyncOffline = false
           this._applyShown(data.session)
           this.persist()
           continue
@@ -745,11 +780,11 @@ export const usePracticeStore = defineStore('practice', {
           }
           if (!this._isCurrent(uuid)) return
           this._resetRetry()
-          this.syncOffline = false
+          this.isSyncOffline = false
           this._ackCheckpoint(data.ack)
           continue
         }
-        if (this.finishPending) {
+        if (this.isFinishPending) {
           const payload = this._makeFinishPayload()
           let data
           try {
@@ -765,20 +800,20 @@ export const usePracticeStore = defineStore('practice', {
           }
           if (!this._isCurrent(uuid)) return
           this._resetRetry()
-          this.syncOffline = false
+          this.isSyncOffline = false
           this._applyFinished(data.session)
           return
         }
-        if (this.checkpointDirty) {
+        if (this.isCheckpointDirty) {
           this.outbox = this._makeCheckpointPayload()
-          this.checkpointDirty = false
+          this.isCheckpointDirty = false
           this.persist()
           continue
         }
         break
       }
     },
-    async finish() {
+    async requestFinish() {
       if (!this.session || this.session.status !== 'in_progress') return this.result
       await this.syncNow(true)
       return this.result
@@ -788,7 +823,7 @@ export const usePracticeStore = defineStore('practice', {
       const uuid = this.session.uuid
       await api.post(`/practice/sessions/${uuid}/cancel`)
       removeCache(uuid)
-      this.reset()
+      this.resetLocal()
     },
   },
 })

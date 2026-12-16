@@ -17,80 +17,83 @@ from app.models.user import User
 from app.rate_limit import limiter_from_app
 from app.realtime import publish_competition_change
 from app.services import competition_service
-from app.utils import ApiError, get_pagination, json_body
+from app.utils import ApiError, parse_pagination, json_body
 
 bp = Blueprint("competitions", __name__, url_prefix="/competitions")
 
 
 @bp.get("/sets")
 @login_required
-def list_sets():
-    return jsonify({"items": competition_service.list_sets()})
+def list_competition_set_banks():
+    return jsonify({"items": competition_service.list_competition_set_banks()})
 
 
 @bp.post("")
 @login_required
 def create_competition():
     comp = competition_service.create_competition(current_user, json_body())
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)}), 201
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)}), 201
 
 
 @bp.get("")
 @login_required
 def list_competitions():
-    page, page_size = get_pagination()
+    page, page_size = parse_pagination()
     scope = request.args.get("scope", "all")
     return jsonify(competition_service.list_competitions(current_user, scope, page, page_size))
 
 
 @bp.post("/join")
 @login_required
-def join_by_code():
+def join_competition_by_code():
     limiter = limiter_from_app(current_app._get_current_object())
     key = f"join-code:{request.remote_addr or 'unknown'}:{current_user.id}"
-    allowed, retry, token = limiter.try_reserve(
+    allowed, retry_after, token = limiter.try_reserve(
         key,
         current_app.config.get("JOIN_CODE_FAILURE_LIMIT", 30),
         current_app.config.get("JOIN_CODE_FAILURE_WINDOW_SECONDS", 900),
     )
     if not allowed:
-        raise ApiError("RATE_LIMITED", "尝试过于频繁，请稍后再试", 429, retry_after=retry)
-    comp = competition_service.join_by_code(current_user, json_body().get("code"))
+        raise ApiError("RATE_LIMITED", "尝试过于频繁，请稍后再试", 429, retry_after=retry_after)
+    participant = competition_service.join_competition_by_code(
+        current_user, json_body().get("code")
+    )
+    comp = participant.competition
     # A successful join is not an invite-code guessing failure.
     limiter.release(key, token)
     publish_competition_change(comp.uuid)
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)})
 
 
 @bp.post("/<uuid>/join")
 @login_required
 def join_public(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
+    comp = competition_service.require_visible_competition(uuid, current_user)
     competition_service.join_public_competition(comp, current_user)
     publish_competition_change(comp.uuid)
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)})
 
 
 @bp.get("/<uuid>")
 @login_required
 def get_competition(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+    comp = competition_service.require_visible_competition(uuid, current_user)
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)})
 
 
 @bp.put("/<uuid>")
 @login_required
 def update_competition(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
+    comp = competition_service.require_visible_competition(uuid, current_user)
     comp = competition_service.update_competition(comp, current_user, json_body())
     publish_competition_change(comp.uuid)
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)})
 
 
 @bp.delete("/<uuid>")
 @login_required
 def delete_competition(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
+    comp = competition_service.require_visible_competition(uuid, current_user)
     competition_service.delete_competition(comp, current_user)
     publish_competition_change(uuid)
     return jsonify({"ok": True})
@@ -99,34 +102,34 @@ def delete_competition(uuid: str):
 @bp.post("/<uuid>/publish")
 @login_required
 def publish_competition(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
+    comp = competition_service.require_visible_competition(uuid, current_user)
     comp = competition_service.publish_competition(comp, current_user)
     publish_competition_change(comp.uuid)
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)})
 
 
 @bp.post("/<uuid>/start")
 @login_required
 def start_competition(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
+    comp = competition_service.require_visible_competition(uuid, current_user)
     comp = competition_service.start_competition(comp, current_user)
     publish_competition_change(comp.uuid)
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)})
 
 
 @bp.post("/<uuid>/finish")
 @login_required
 def finish_competition(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
+    comp = competition_service.require_visible_competition(uuid, current_user)
     comp = competition_service.finish_competition(comp, current_user)
     publish_competition_change(comp.uuid)
-    return jsonify({"competition": competition_service.detail_for(comp, current_user)})
+    return jsonify({"competition": competition_service.competition_detail_for(comp, current_user)})
 
 
 @bp.post("/<uuid>/sessions")
 @login_required
 def start_attempt(uuid: str):
-    comp = competition_service.get_visible_competition(uuid, current_user)
+    comp = competition_service.require_visible_competition(uuid, current_user)
     result = competition_service.start_attempt(comp, current_user)
     publish_competition_change(comp.uuid)
     return (
@@ -172,12 +175,12 @@ def competition_socket(ws, uuid: str):
             ):
                 return None, "unauthorized"
             try:
-                comp = competition_service.get_visible_competition(uuid, user)
+                comp = competition_service.require_visible_competition(uuid, user)
             except ApiError as err:
                 if err.status == 404:
                     return None, "not_found"
                 return None, "unavailable"
-            return competition_service.detail_for(comp, user), None
+            return competition_service.competition_detail_for(comp, user), None
 
     def send(payload) -> None:
         ws.send(json.dumps(payload, ensure_ascii=False))

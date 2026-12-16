@@ -13,7 +13,7 @@ defineProps({
       100 × {{ formatFactor(result.speed_factor) }} × {{ formatFactor(result.accuracy_factor) }}
       ≈ {{ formatScore(result.raw_score) }}
     </strong>
-    <span v-if="result.competition && !result.threshold_met" class="muted">
+    <span v-if="result.competition && !result.thresholds_met" class="muted">
       （未达比赛阈值，最终得分记为 0）
     </span>
     <RouterLink class="score-guide-link" to="/scoring">计分说明 →</RouterLink>

@@ -1,6 +1,6 @@
 <script setup>
 import { formatDuration } from '../utils/format'
-import { fieldResultClass, fieldResultText, fieldScored, isBlankValue } from '../utils/answers'
+import { fieldResultClass, fieldResultText, isFieldScored, isBlankValue } from '../utils/answers'
 
 const props = defineProps({
   columns: { type: Array, default: () => [] },
@@ -45,7 +45,7 @@ function resultClass(answer, index) {
               resultClass(a, index),
             ]"
           >
-            <template v-if="!a.answered && !fieldScored(a, index)">
+            <template v-if="!a.answered && !isFieldScored(a, index)">
               <span class="muted">—</span>
             </template>
             <template v-else>

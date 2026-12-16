@@ -9,14 +9,14 @@ const logs = ref([])
 const action = ref('')
 const targetType = ref('')
 
-const { loading, page, pagination, load, goPage, resetPage } = usePagination(async (p) => {
+const { isLoading, page, pagination, load, goPage, setFirstPage } = usePagination(async (p) => {
   const params = { page: p, page_size: 20 }
   if (action.value) params.action = action.value
   if (targetType.value) params.target_type = targetType.value
   const { data } = await api.get('/admin/audit-logs', { params })
   logs.value = data.items
   return data.pagination
-}, { fallbackOnEmptyPage: true })
+})
 
 const ACTIONS = [
   { value: 'user.update', label: '修改用户角色 / 状态' },
@@ -32,7 +32,7 @@ function actionLabel(value) {
 }
 
 function applyFilter() {
-  resetPage()
+  setFirstPage()
   load()
 }
 
@@ -71,7 +71,7 @@ onMounted(load)
     </div>
 
     <div class="card">
-      <div v-if="loading" class="loading-block"><span class="spinner"></span>加载中…</div>
+      <div v-if="isLoading" class="loading-block"><span class="spinner"></span>加载中…</div>
       <div v-else-if="logs.length === 0" class="empty">暂无管理日志。</div>
       <div v-else class="table-wrap">
         <table class="table small-table">

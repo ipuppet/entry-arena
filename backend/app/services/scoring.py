@@ -70,7 +70,7 @@ ACCURACY_FACTOR_ANCHORS = (
 MAX_SCORE = 100.0
 
 
-def _count_chars(value) -> int:
+def count_chars(value) -> int:
     """Count typed non-whitespace Unicode characters."""
     return len("".join(str(value or "").split()))
 
@@ -130,7 +130,7 @@ def speed_factor(weighted_speed_cpm: float) -> float:
     return 1.0 - math.exp(-value / SPEED_SCALE_UNITS)
 
 
-def apply_attempt_scope(results: list[dict]) -> list[dict]:
+def mark_fields_in_scope(results: list[dict]) -> list[dict]:
     """Apply the last-entered cutoff to per-row results.
 
     ``results`` are ordered by ``seq``.  Locate the final non-whitespace input
@@ -170,7 +170,7 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
     score any more.  ``fields_correct`` records each cell (strict string
     equality, keeping leading zeros and case); ``fields_scored`` marks the
     cells at or before the last non-whitespace input in the whole attempt
-    (filled in by :func:`apply_attempt_scope`).  ``chars`` counts typed
+    (filled in by :func:`mark_fields_in_scope`).  ``chars`` counts typed
     non-whitespace characters and ``weighted_units`` their difficulty weight;
     both are capped per cell at the target's corresponding size so an overlong
     wrong value cannot inflate speed.
@@ -182,7 +182,7 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         for index, target in enumerate(target_values)
     ]
     chars = sum(
-        min(_count_chars(value), _count_chars(target))
+        min(count_chars(value), count_chars(target))
         for value, target in zip(input_values, target_values)
     )
     weighted_units = sum(
@@ -198,27 +198,27 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         "weighted_units": weighted_units,
         "input_values": input_values,
     }
-    apply_attempt_scope([result])
+    mark_fields_in_scope([result])
     return result
 
 
 def summarize(
     results: list[dict],
-    total_count: int,
+    total_cells: int,
     duration_ms: int = 0,
 ) -> dict:
     """Aggregate row results into the whole-attempt composite score.
 
     ``results`` should cover every session answer row (unsubmitted rows may
     use blank inputs) so the last-entered cutoff is computed over the whole
-    attempt.  ``answered_count`` counts in-scope cells (through the last
+    attempt.  ``scored_cells`` counts in-scope cells (through the last
     entered content); trailing unfinished cells are excluded from accuracy.
-    ``accuracy = correct_count / answered_count``.  ``speed_cpm`` is plain
+    ``accuracy = correct_cells / scored_cells``.  ``speed_cpm`` is plain
     non-whitespace characters per minute; ``weighted_speed_cpm`` is the
     difficulty-weighted variant used by the speed factor.  Durations are
     server-derived; a zero duration yields a zero speed factor and score 0.
     """
-    ordered = apply_attempt_scope([dict(result) for result in results])
+    ordered = mark_fields_in_scope([dict(result) for result in results])
     correct = 0
     answered = 0
     total_chars = 0
@@ -247,10 +247,10 @@ def summarize(
     accuracy_f = round(accuracy_factor(accuracy), 4)
     raw_score = round(MAX_SCORE * speed_f * accuracy_f, 1)
     return {
-        "total_count": total_count,
-        "answered_count": answered,
-        "correct_count": correct,
-        "wrong_count": wrong,
+        "total_cells": total_cells,
+        "scored_cells": answered,
+        "correct_cells": correct,
+        "wrong_cells": wrong,
         "score": raw_score,
         "raw_score": raw_score,
         "accuracy": accuracy,
@@ -278,7 +278,7 @@ def apply_thresholds(summary: dict, min_speed_cpm, min_accuracy) -> dict:
     met = speed >= required_speed and accuracy >= required_accuracy
     raw_score = round(float(summary["raw_score"]), 1)
     return {
-        "threshold_met": met,
+        "thresholds_met": met,
         "score": raw_score if met else 0.0,
         "raw_score": raw_score,
     }

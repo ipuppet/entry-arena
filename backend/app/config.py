@@ -121,6 +121,17 @@ class Config:
     WS_MAX_CONNECTIONS_PER_USER = _env_int("WS_MAX_CONNECTIONS_PER_USER", 4)
     WS_MAX_CONNECTIONS_TOTAL = _env_int("WS_MAX_CONNECTIONS_TOTAL", 32)
 
+    # Timed competitions: the background ticker force-submits attempts and
+    # closes a room once its countdown has elapsed.  A short grace window lets
+    # a finish that was sent right at the deadline arrive and be scored with
+    # its full final payload.
+    COMPETITION_SCHEDULER_INTERVAL_SECONDS = float(
+        os.environ.get("COMPETITION_SCHEDULER_INTERVAL_SECONDS", "1")
+    )
+    COMPETITION_DEADLINE_GRACE_SECONDS = float(
+        os.environ.get("COMPETITION_DEADLINE_GRACE_SECONDS", "2")
+    )
+
     # Anti-abuse quotas.
     MAX_BANKS_PER_USER = 20
     MAX_COMPETITIONS_PER_USER = 100
@@ -141,11 +152,3 @@ class Config:
     def init_app(app):
         instance_dir = Path(app.instance_path)
         instance_dir.mkdir(parents=True, exist_ok=True)
-
-
-class TestConfig(Config):
-    TESTING = True
-    SECRET_KEY = "test-secret"
-    SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
-    SESSION_COOKIE_SECURE = False
-    REMEMBER_COOKIE_SECURE = False

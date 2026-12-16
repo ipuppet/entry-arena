@@ -199,13 +199,6 @@ p {
   gap: 10px;
 }
 
-.card-flat {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 14px 16px;
-}
-
 /* ---------------- Buttons ---------------- */
 
 .btn {
@@ -332,10 +325,6 @@ p {
   font-family: var(--mono);
   font-size: 1rem;
   line-height: 1.6;
-}
-
-.textarea-numeric {
-  letter-spacing: 0.04em;
 }
 
 .form-error {
@@ -664,11 +653,6 @@ p {
   white-space: nowrap;
 }
 
-.wrong-input {
-  color: var(--danger);
-  font-weight: 600;
-}
-
 .modal-header {
   display: flex;
   justify-content: space-between;
@@ -825,8 +809,3 @@ p {
   align-items: center;
 }
 
-.divider {
-  border: none;
-  border-top: 1px solid var(--border);
-  margin: 16px 0;
-}

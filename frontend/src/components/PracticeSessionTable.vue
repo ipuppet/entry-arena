@@ -1,11 +1,11 @@
 <script setup>
 import {
-  columnsText,
+  columnsLabel,
   formatAccuracy,
   formatDateTime,
   formatDuration,
   formatScore,
-  statusLabel,
+  sessionStatusLabel,
 } from '../utils/format'
 
 defineProps({
@@ -38,15 +38,15 @@ const emit = defineEmits(['open'])
           <td>
             {{ s.bank_name }}
             <div v-if="!compact && s.columns?.length" class="muted small">
-              列：{{ columnsText(s.columns) }}
+              列：{{ columnsLabel(s.columns) }}
             </div>
             <div v-if="s.competition" class="muted small">比赛：{{ s.competition.title }}</div>
           </td>
-          <td><span class="tag" :class="`tag-${s.status}`">{{ statusLabel(s.status) }}</span></td>
+          <td><span class="tag" :class="`tag-${s.status}`">{{ sessionStatusLabel(s.status) }}</span></td>
           <td class="num text-right">
             {{ s.status === 'finished' ? formatScore(s.score) : '—' }}
             <div
-              v-if="s.status === 'finished' && s.competition && !s.threshold_met"
+              v-if="s.status === 'finished' && s.competition && !s.thresholds_met"
               class="muted small"
             >
               未达阈值
@@ -59,7 +59,7 @@ const emit = defineEmits(['open'])
             {{ s.status === 'finished' ? s.speed_cpm : '—' }}
           </td>
           <td v-if="!compact" class="num text-right">
-            {{ s.correct_count }} / {{ s.answered_count }} / {{ s.total_count }}
+            {{ s.correct_cells }} / {{ s.scored_cells }} / {{ s.total_cells }}
           </td>
           <td class="num text-right">
             {{ s.status === 'finished' ? formatDuration(s.duration_ms) : '—' }}
@@ -67,7 +67,7 @@ const emit = defineEmits(['open'])
           <td class="text-right">
             <RouterLink
               v-if="s.status === 'in_progress'"
-              :to="{ name: 'practice', params: { sessionUuid: s.uuid } }"
+              :to="{ name: 'practice-session', params: { sessionUuid: s.uuid } }"
               class="btn btn-sm btn-primary"
             >
               {{ s.competition ? '继续答题' : '继续练习' }}

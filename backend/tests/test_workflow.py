@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from app.extensions import db
-from app.models.practice import PracticeAnswer, PracticeCheckpoint, PracticeSession
+from app.models.practice import SessionQuestion, SessionCheckpoint, AnswerSession
 from app.models.user import User
 from app.utils import utcnow
 
@@ -57,7 +57,7 @@ def _keys(bank):
 def _age_session(app, session_uuid, milliseconds):
     """Move both creation and authoritative timing origin back in the DB."""
     with app.app_context():
-        session = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
+        session = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
         aged = utcnow() - timedelta(milliseconds=milliseconds)
         session.started_at = aged
         session.timing_started_at = aged
@@ -202,10 +202,10 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     # accuracy_factor.  Correctness is still judged per cell: row 1 contributes
     # 2 correct cells, row 2 contributes 1 correct and 1 wrong cell (3/4).
     # Typed weight units (speed only): 张三=28, 1250.50=42, 李四=28, 1.00=24.
-    assert session["correct_count"] == 3
-    assert session["wrong_count"] == 1
-    assert session["answered_count"] == 4
-    assert session["total_count"] == 4
+    assert session["correct_cells"] == 3
+    assert session["wrong_cells"] == 1
+    assert session["scored_cells"] == 4
+    assert session["total_cells"] == 4
     assert session["score"] == 4.7
     assert session["raw_score"] == 4.7
     assert session["accuracy"] == 0.75
@@ -291,8 +291,8 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     bob_result = response.get_json()["session"]
     assert bob_result["total_chars"] == 15
     assert bob_result["speed_cpm"] == 15
-    assert bob_result["threshold_met"] is True
-    assert bob_result["correct_count"] == 4
+    assert bob_result["thresholds_met"] is True
+    assert bob_result["correct_cells"] == 4
     # Typed weight units: "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
     assert bob_result["weighted_speed_cpm"] == 122.0
     assert bob_result["speed_factor"] == 0.1414
@@ -313,14 +313,14 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     alice_result = response.get_json()["session"]
     # Row 1 is fully correct (2 cells); row 2 has 1 correct and 1 wrong cell.
     # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四").
-    assert alice_result["correct_count"] == 3
-    assert alice_result["wrong_count"] == 1
+    assert alice_result["correct_cells"] == 3
+    assert alice_result["wrong_cells"] == 1
     assert alice_result["weighted_speed_cpm"] == 122.0
     assert alice_result["speed_factor"] == 0.1414
     assert alice_result["accuracy_factor"] == 0.335
     assert alice_result["raw_score"] == 4.7
     assert alice_result["accuracy"] == 0.75
-    assert alice_result["threshold_met"] is False
+    assert alice_result["thresholds_met"] is False
     assert alice_result["score"] == 0
 
     detail = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
@@ -384,9 +384,9 @@ def test_practice_resume_recent_and_cancel(app, make_user):
     assert response.get_json() == {"ok": True}
     assert alice.get(f"/api/practice/sessions/{active_uuid}").status_code == 404
     with app.app_context():
-        assert db.session.query(PracticeSession).filter_by(uuid=active_uuid).first() is None
-        assert db.session.query(PracticeAnswer).filter(PracticeAnswer.session_id.is_(None)).count() == 0
-        assert db.session.query(PracticeAnswer).count() == 2
+        assert db.session.query(AnswerSession).filter_by(uuid=active_uuid).first() is None
+        assert db.session.query(SessionQuestion).filter(SessionQuestion.session_id.is_(None)).count() == 0
+        assert db.session.query(SessionQuestion).count() == 2
 
     # Cancellation leaves no history record and does not count toward stats.
     history = alice.get("/api/practice/sessions").get_json()
@@ -427,9 +427,9 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert "earned_points" not in answer
     assert result["raw_score"] == 0.0
     assert result["score"] == 0.0
-    assert result["correct_count"] == 1
-    assert result["wrong_count"] == 3
-    assert result["answered_count"] == 4
+    assert result["correct_cells"] == 1
+    assert result["wrong_cells"] == 3
+    assert result["scored_cells"] == 4
     assert result["accuracy"] == 0.25
     assert result["accuracy_factor"] == 0.0
     # Overlong input is counted for speed only up to the target's non-whitespace
@@ -488,9 +488,9 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     result = response.get_json()["session"]
     assert result["raw_score"] == 0.0
     assert result["score"] == 0.0
-    assert result["correct_count"] == 0
-    assert result["wrong_count"] == 1
-    assert result["answered_count"] == 1
+    assert result["correct_cells"] == 0
+    assert result["wrong_cells"] == 1
+    assert result["scored_cells"] == 1
     assert result["accuracy"] == 0.0
     assert result["answers"][0]["fields_correct"] == [False, False]
     assert result["answers"][0]["fields_scored"] == [True, False]
@@ -523,9 +523,9 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert result["speed_factor"] == 0.2104
     assert result["accuracy_factor"] == 0.335
     assert result["raw_score"] == 7.0
-    assert result["correct_count"] == 3
-    assert result["wrong_count"] == 1
-    assert result["answered_count"] == 4
+    assert result["correct_cells"] == 3
+    assert result["wrong_cells"] == 1
+    assert result["scored_cells"] == 4
     assert result["accuracy"] == 0.75
 
 
@@ -996,7 +996,7 @@ def test_checkpoint_chain_ack_and_terminal_atomicity(app, make_user):
 
     # Deleting the attempt cascades through its receipt ledger.
     with app.app_context():
-        session = db.session.query(PracticeSession).filter_by(uuid=session_uuid).one()
+        session = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
         db.session.delete(session)
         db.session.commit()
-        assert db.session.query(PracticeCheckpoint).count() == 0
+        assert db.session.query(SessionCheckpoint).count() == 0

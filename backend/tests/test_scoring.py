@@ -31,13 +31,13 @@ def test_evaluate_judges_cells_without_per_cell_points():
 def test_summarize_composes_speed_and_accuracy_on_a_zero_to_hundred_scale():
     correct = scoring.evaluate(1, ["张三", "001"], ["张三", "001"])
     wrong = scoring.evaluate(2, ["李四", "0.99"], ["李四", "1.00"])
-    summary = scoring.summarize([correct, wrong], total_count=6, duration_ms=60000)
-    assert summary["correct_count"] == 3
-    assert summary["wrong_count"] == 1
-    assert summary["answered_count"] == 4
+    summary = scoring.summarize([correct, wrong], total_cells=6, duration_ms=60000)
+    assert summary["correct_cells"] == 3
+    assert summary["wrong_cells"] == 1
+    assert summary["scored_cells"] == 4
     assert summary["accuracy"] == 0.75
     assert summary["accuracy_denominator"] == 4
-    assert summary["total_count"] == 6
+    assert summary["total_cells"] == 6
     assert summary["total_chars"] == 11
     assert summary["speed_cpm"] == 11
     assert summary["weighted_units"] == 98
@@ -53,11 +53,11 @@ def test_summarize_composes_speed_and_accuracy_on_a_zero_to_hundred_scale():
     ) == summary["raw_score"]
     assert 0 <= summary["score"] <= 100
 
-    empty = scoring.summarize([], total_count=6)
+    empty = scoring.summarize([], total_cells=6)
     assert empty["raw_score"] == 0
     assert empty["score"] == 0
-    assert empty["answered_count"] == 0
-    assert empty["correct_count"] == 0
+    assert empty["scored_cells"] == 0
+    assert empty["correct_cells"] == 0
     assert empty["accuracy"] == 0.0
     assert empty["speed_cpm"] == 0
     assert empty["weighted_speed_cpm"] == 0.0
@@ -72,7 +72,7 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     assert gap["fields_scored"] == [True, True]
     assert gap["chars"] == 3
     assert gap["weighted_units"] == 18
-    summary = scoring.summarize([gap], total_count=2, duration_ms=60000)
+    summary = scoring.summarize([gap], total_cells=2, duration_ms=60000)
     assert summary["accuracy"] == 0.5
     assert summary["accuracy_factor"] == 0.0
     assert summary["raw_score"] == 0.0  # 50% accuracy earns no score
@@ -85,10 +85,10 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     whitespace_tail = scoring.evaluate(1, ["张三", "001"], ["张三", "   "])
     assert whitespace_tail["fields_scored"] == [True, False]
     assert whitespace_tail["chars"] == 2
-    summary = scoring.summarize([trailing], total_count=2, duration_ms=60000)
-    assert summary["correct_count"] == 1
-    assert summary["wrong_count"] == 0
-    assert summary["answered_count"] == 1
+    summary = scoring.summarize([trailing], total_cells=2, duration_ms=60000)
+    assert summary["correct_cells"] == 1
+    assert summary["wrong_cells"] == 0
+    assert summary["scored_cells"] == 1
     assert summary["accuracy"] == 1.0
     assert summary["weighted_speed_cpm"] == 28.0
     assert summary["speed_factor"] == 0.0344
@@ -98,10 +98,10 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     # is unfinished.
     first = scoring.evaluate(1, ["张三"], ["错误"])
     second = scoring.evaluate(2, ["001"], ["001", ""])
-    summary = scoring.summarize([first, second], total_count=3, duration_ms=60000)
-    assert summary["wrong_count"] == 1
-    assert summary["correct_count"] == 1
-    assert summary["answered_count"] == 2
+    summary = scoring.summarize([first, second], total_cells=3, duration_ms=60000)
+    assert summary["wrong_cells"] == 1
+    assert summary["correct_cells"] == 1
+    assert summary["scored_cells"] == 2
     assert summary["accuracy"] == 0.5
     assert summary["accuracy_factor"] == 0.0
     assert summary["raw_score"] == 0.0
@@ -109,12 +109,12 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     # A blank row before a later entered row is a blank in scope and wrong.
     blank_first = scoring.evaluate(1, ["张三"], [""])
     later = scoring.evaluate(2, ["001"], ["001"])
-    scoped = scoring.apply_attempt_scope([blank_first, later])
+    scoped = scoring.mark_fields_in_scope([blank_first, later])
     assert scoped[0]["fields_scored"] == [True]
     assert scoped[1]["fields_scored"] == [True]
-    summary = scoring.summarize(scoped, total_count=2, duration_ms=60000)
-    assert summary["wrong_count"] == 1
-    assert summary["correct_count"] == 1
+    summary = scoring.summarize(scoped, total_cells=2, duration_ms=60000)
+    assert summary["wrong_cells"] == 1
+    assert summary["correct_cells"] == 1
     assert summary["accuracy"] == 0.5
     assert summary["raw_score"] == 0.0
 
@@ -122,8 +122,8 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     untouched = scoring.evaluate(1, ["张三"], [""])
     assert untouched["fields_scored"] == [False]
     assert untouched["chars"] == 0
-    summary = scoring.summarize([untouched], total_count=1, duration_ms=60000)
-    assert summary["answered_count"] == 0
+    summary = scoring.summarize([untouched], total_cells=1, duration_ms=60000)
+    assert summary["scored_cells"] == 0
     assert summary["score"] == 0.0
 
 
@@ -145,10 +145,10 @@ def test_character_weights_feed_speed_only():
     # Same duration, more typed characters but easier content: the CJK cell
     # (28 units in 2 chars) is faster in weighted terms than 3 digits (18).
     cjk = scoring.summarize(
-        [scoring.evaluate(1, ["张三"], ["张三"])], total_count=1, duration_ms=60000
+        [scoring.evaluate(1, ["张三"], ["张三"])], total_cells=1, duration_ms=60000
     )
     digits = scoring.summarize(
-        [scoring.evaluate(1, ["000"], ["000"])], total_count=1, duration_ms=60000
+        [scoring.evaluate(1, ["000"], ["000"])], total_cells=1, duration_ms=60000
     )
     assert digits["total_chars"] == 3 and cjk["total_chars"] == 2
     assert cjk["weighted_speed_cpm"] == 28.0
@@ -164,7 +164,7 @@ def test_overlong_input_cannot_inflate_weighted_speed():
     assert overlong["fields_correct"] == [False, True]
     assert overlong["chars"] == 5
     assert overlong["weighted_units"] == 46  # capped: 28 + 18
-    summary = scoring.summarize([overlong], total_count=2, duration_ms=60000)
+    summary = scoring.summarize([overlong], total_cells=2, duration_ms=60000)
     assert summary["accuracy"] == 0.5
     assert summary["accuracy_factor"] == 0.0
     assert summary["raw_score"] == 0.0
@@ -207,7 +207,7 @@ def test_speed_factor_saturates_and_never_exceeds_one():
 
     # Score is bounded and can never go negative, even with wrong answers.
     everything_wrong = scoring.summarize(
-        [scoring.evaluate(1, ["张三"], ["李四"])], total_count=1, duration_ms=60000
+        [scoring.evaluate(1, ["张三"], ["李四"])], total_cells=1, duration_ms=60000
     )
     assert everything_wrong["accuracy"] == 0.0
     assert everything_wrong["raw_score"] == 0.0
@@ -215,7 +215,7 @@ def test_speed_factor_saturates_and_never_exceeds_one():
 
     # Zero duration (no measurable speed) cannot produce a score.
     zero_duration = scoring.summarize(
-        [scoring.evaluate(1, ["张三"], ["张三"])], total_count=1, duration_ms=0
+        [scoring.evaluate(1, ["张三"], ["张三"])], total_cells=1, duration_ms=0
     )
     assert zero_duration["speed_cpm"] == 0
     assert zero_duration["weighted_speed_cpm"] == 0.0
@@ -227,16 +227,16 @@ def test_speed_factor_saturates_and_never_exceeds_one():
 def test_thresholds_zero_the_effective_score_but_keep_the_ungated_raw_score():
     summary = {"raw_score": 2.7, "speed_cpm": 100, "accuracy": 0.9}
     met = scoring.apply_thresholds(summary, 100, 0.9)
-    assert met == {"threshold_met": True, "score": 2.7, "raw_score": 2.7}
+    assert met == {"thresholds_met": True, "score": 2.7, "raw_score": 2.7}
     assert scoring.apply_thresholds(summary, 101, 0.9)["score"] == 0
     assert scoring.apply_thresholds(summary, 100, 0.91)["score"] == 0
     missed = scoring.apply_thresholds(summary, 100, 0.91)
     assert missed["raw_score"] == 2.7
-    assert missed["threshold_met"] is False
+    assert missed["thresholds_met"] is False
     # Missing thresholds do not block when both are zero/unset.
-    assert scoring.apply_thresholds(summary, 0, 0)["threshold_met"] is True
+    assert scoring.apply_thresholds(summary, 0, 0)["thresholds_met"] is True
     # The composite raw score is never negative, so a gated score is too.
     gated_zero = scoring.apply_thresholds(
         {"raw_score": 0.0, "speed_cpm": 0, "accuracy": 0.0}, 1, 0.9
     )
-    assert gated_zero == {"threshold_met": False, "score": 0, "raw_score": 0.0}
+    assert gated_zero == {"thresholds_met": False, "score": 0, "raw_score": 0.0}

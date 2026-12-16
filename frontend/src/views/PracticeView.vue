@@ -20,7 +20,7 @@ const route = useRoute()
 const router = useRouter()
 const practice = usePracticeStore()
 const auth = useAuthStore()
-const { session, columns, questions, entries, result, loading } = storeToRefs(practice)
+const { session, columns, questions, entries, result, isLoading } = storeToRefs(practice)
 
 // Typed inputs for the current row, ordered like the session's selected columns.
 const currentValues = ref([])
@@ -29,9 +29,10 @@ const submitting = ref(false)
 const now = ref(performance.now())
 const startingAgain = ref(false)
 const cancelling = ref(false)
+const autoSubmitTriggered = ref(false)
 const fieldEls = {}
 let timerId = null
-let questionStart = performance.now()
+let questionStartPerfMs = performance.now()
 // The partially typed next row, kept aside while an earlier row is edited.
 let draftBeforeEdit = null
 // Which input item was clicked when reopening an answered row.
@@ -49,12 +50,32 @@ const elapsedMs = computed(() => {
 // frozen value is never sent as the official duration.
 function stopClock() {
   if (practice.completedElapsedMs !== null || result.value) return
-  if (!session.value || !practice.timingReady) return
+  if (!session.value || !practice.isTimingReady) return
   const elapsed = practice.elapsedAt(performance.now())
   practice.markCompleted(elapsed)
 }
 
 const elapsedText = computed(() => formatDuration(elapsedMs.value))
+
+// Competition-level countdown anchored to the server deadline.  The local
+// clock only drives the display and the moment we ask the server to finish;
+// the server remains authoritative for the actual force-submit.
+const countdownRemainingMs = computed(() => {
+  const comp = session.value?.competition
+  if (!comp || !Number(comp.countdown_seconds) || !comp.deadline_at) return null
+  const deadline = Date.parse(comp.deadline_at)
+  if (!Number.isFinite(deadline)) return null
+  // Re-evaluate on every 250ms tick.
+  void now.value
+  return Math.max(0, deadline - Date.now())
+})
+const hasCountdown = computed(() => countdownRemainingMs.value !== null)
+const countdownText = computed(() =>
+  countdownRemainingMs.value === null ? '' : formatDuration(countdownRemainingMs.value)
+)
+const isCountdownUrgent = computed(
+  () => countdownRemainingMs.value !== null && countdownRemainingMs.value <= 30000
+)
 
 const currentQuestion = computed(
   () => questions.value.find((q) => q.seq === practice.currentSeq) || null
@@ -113,23 +134,23 @@ const allowRevision = computed(() => {
 // Once the last cell is committed (or the user confirms ending early) the
 // attempt is over: the clock stays frozen, editing is locked, and only
 // submitting/retrying the frozen result remains possible.
-const completionLocked = computed(
+const isCompletionLocked = computed(
   () =>
     practice.completedElapsedMs !== null ||
-    (practice.currentSeq === null && practice.answeredCount > 0)
+    (practice.currentSeq === null && practice.answeredRows > 0)
 )
 
-const inputsLocked = computed(
+const isInputLocked = computed(
   () =>
-    !practice.timingReady ||
-    completionLocked.value ||
+    !practice.isTimingReady ||
+    isCompletionLocked.value ||
     submitting.value ||
     !!result.value ||
     !!practice.syncError
 )
 
 const revisionAvailable = computed(
-  () => allowRevision.value && !inputsLocked.value
+  () => allowRevision.value && !isInputLocked.value
 )
 
 const tableStyle = computed(() => ({
@@ -152,8 +173,19 @@ function focusField(index) {
 }
 
 function resetCurrent() {
-  currentValues.value = Array.from({ length: columns.value.length }, () => '')
+  fillValues()
   activeField.value = 0
+}
+
+function fillValues(values = []) {
+  currentValues.value = Array.from(
+    { length: columns.value.length },
+    (_, index) => values[index] ?? ''
+  )
+}
+
+function clampField(index) {
+  return Math.min(Math.max(0, index), Math.max(0, columns.value.length - 1))
 }
 
 // Keep the local draft in the store for offline recovery and checkpoint
@@ -165,7 +197,7 @@ function syncDraft() {
     session.value.status !== 'in_progress' ||
     result.value ||
     practice.completedElapsedMs !== null ||
-    !practice.timingReady
+    !practice.isTimingReady
   ) {
     return
   }
@@ -179,39 +211,33 @@ function syncDraft() {
 }
 
 async function loadSession(uuid) {
+  autoSubmitTriggered.value = false
   draftBeforeEdit = null
   resetCurrent()
-  questionStart = performance.now()
   try {
     await practice.load(uuid)
     if (practice.session && practice.session.status === 'in_progress') {
       const seq = practice.currentSeq
       const draft = practice.draft
       if (seq !== null && draft && draft.seq === seq) {
-        currentValues.value = Array.from(
-          { length: columns.value.length },
-          (_, index) => draft.input_values?.[index] ?? ''
-        )
-        activeField.value = Math.min(
-          Math.max(0, draft.activeField ?? 0),
-          Math.max(0, columns.value.length - 1)
-        )
+        fillValues(draft.inputValues)
+        activeField.value = clampField(draft.activeField ?? 0)
       } else {
         resetCurrent()
       }
-      questionStart = performance.now()
+      questionStartPerfMs = performance.now()
       focusField(activeField.value)
       practice.syncNow(true)
     } else {
       resetCurrent()
     }
   } catch {
-    // 404 / network error already toasted by the interceptor
+    // store.load already surfaced the error message and rethrew
   }
 }
 
-function onFieldInput(index, event) {
-  if (inputsLocked.value) return
+function handleFieldInput(index, event) {
+  if (isInputLocked.value) return
   currentValues.value[index] = event.target.value
   syncDraft()
 }
@@ -219,14 +245,14 @@ function onFieldInput(index, event) {
 function commitCurrent() {
   const seq = practice.currentSeq
   if (seq === null) return
-  const elapsed = Math.max(0, performance.now() - questionStart)
+  const elapsed = Math.max(0, performance.now() - questionStartPerfMs)
   practice.record(seq, [...currentValues.value], elapsed)
-  questionStart = performance.now()
+  questionStartPerfMs = performance.now()
 }
 
-function onEnter(index) {
+function handleEnter(index) {
   if (submitting.value || !session.value || result.value) return
-  if (inputsLocked.value) return
+  if (isInputLocked.value) return
   if (practice.currentSeq === null) return
   if (index < columns.value.length - 1) {
     activeField.value = index + 1
@@ -251,7 +277,7 @@ function onEnter(index) {
     stopClock()
     resetCurrent()
     syncDraft()
-    finish(false)
+    completeAttempt()
   } else {
     resetCurrent()
     syncDraft()
@@ -285,15 +311,16 @@ function cancelEditRow() {
   }
 }
 
-async function finish(manual = true) {
+async function completeAttempt({ confirmEarly = false } = {}) {
   if (submitting.value || !session.value || result.value) return
-  const pendingSeq = manual ? practice.currentSeq : null
+  // Keep the current partially typed/edited row: it is part of progress.
+  const pendingSeq = practice.currentSeq
   const pendingRow =
     pendingSeq !== null && (hasCurrentInput.value || practice.editingSeq !== null)
   const pendingNewRow = pendingRow && !(pendingSeq in practice.entries)
-  const left = practice.total - practice.answeredCount - (pendingNewRow ? 1 : 0)
+  const left = practice.totalRows - practice.answeredRows - (pendingNewRow ? 1 : 0)
   const alreadyEnded = practice.completedElapsedMs !== null
-  if (manual && left > 0 && !alreadyEnded) {
+  if (confirmEarly && !alreadyEnded && left > 0) {
     const confirmed = await confirmAction(
       `还有 ${left} 题未作答。计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率；此前已填错的项和留空项会记为错误项。确定结束并提交吗？`,
       { title: '结束并提交', confirmText: '结束并提交' }
@@ -310,13 +337,22 @@ async function finish(manual = true) {
     // The server confirms the terminal checkpoint and issues the official
     // duration. If the network is unavailable this remains pending locally
     // and the sync loop retries automatically.
-    await practice.finish()
+    await practice.requestFinish()
     resetCurrent()
-  } catch {
-    // toast shown by interceptor; session stays in progress locally
   } finally {
     submitting.value = false
   }
+}
+
+function maybeAutoSubmit() {
+  if (autoSubmitTriggered.value || !session.value || result.value) return
+  if (session.value.status !== 'in_progress') return
+  if (countdownRemainingMs.value !== 0) return
+  autoSubmitTriggered.value = true
+  notify('比赛倒计时结束，正在自动提交当前进度…', 'info')
+  // Do not wait for a confirmation dialog or the next user action; a late
+  // network is retried by the store, and the server force-submits at deadline.
+  completeAttempt()
 }
 
 function leavePractice() {
@@ -362,7 +398,7 @@ async function practiceAgain() {
   try {
     const keys = (result.value.columns || []).map((c) => c.key)
     const newUuid = await practice.start(bankUuid, keys.length ? keys : undefined)
-    await router.replace({ name: 'practice', params: { sessionUuid: newUuid } })
+    await router.replace({ name: 'practice-session', params: { sessionUuid: newUuid } })
   } catch {
     // toast shown by interceptor
   } finally {
@@ -374,6 +410,7 @@ let stopRouteWatch = null
 onMounted(async () => {
   timerId = window.setInterval(() => {
     now.value = performance.now()
+    maybeAutoSubmit()
     practice.syncNow()
   }, 250)
   window.addEventListener('online', handleOnline)
@@ -420,46 +457,33 @@ watch(
       session.value.uuid === route.params.sessionUuid
     ) {
       if (practice.editingSeq === seq && seq in practice.entries) {
-        const saved = practice.entries[seq].input_values || []
-        currentValues.value = Array.from(
-          { length: columns.value.length },
-          (_, index) => saved[index] ?? ''
-        )
-        activeField.value = Math.min(
-          Math.max(0, editStartField),
-          Math.max(0, columns.value.length - 1)
-        )
+        fillValues(practice.entries[seq].inputValues || [])
+        activeField.value = clampField(editStartField)
         editStartField = 0
       } else if (draftBeforeEdit && draftBeforeEdit.seq === seq) {
         const draft = draftBeforeEdit
         draftBeforeEdit = null
-        currentValues.value = Array.from(
-          { length: columns.value.length },
-          (_, index) => draft.values[index] ?? ''
-        )
-        activeField.value = Math.min(
-          Math.max(0, draft.activeField ?? 0),
-          Math.max(0, columns.value.length - 1)
-        )
+        fillValues(draft.values)
+        activeField.value = clampField(draft.activeField ?? 0)
       } else {
         resetCurrent()
       }
       syncDraft()
-      questionStart = performance.now()
+      questionStartPerfMs = performance.now()
       focusField(activeField.value)
     }
   }
 )
 
 watch(
-  () => practice.timingReady,
+  () => practice.isTimingReady,
   (ready) => {
     if (
       ready &&
       session.value &&
       session.value.status === 'in_progress' &&
       !result.value &&
-      !inputsLocked.value
+      !isInputLocked.value
     ) {
       focusField(activeField.value)
     }
@@ -469,7 +493,7 @@ watch(
 
 <template>
   <div class="practice-page">
-    <div v-if="loading && !session" class="loading-block"><span class="spinner"></span>加载练习…</div>
+    <div v-if="isLoading && !session" class="loading-block"><span class="spinner"></span>加载练习…</div>
 
     <template v-else-if="session && result">
       <div class="result-card card">
@@ -487,7 +511,11 @@ watch(
           </div>
         </div>
 
-        <div v-if="result.competition && !result.threshold_met" class="threshold-banner threshold-fail">
+        <div v-if="result.auto_submitted" class="threshold-banner notice-warn auto-submit-banner">
+          <strong>倒计时结束，本次答题已由系统自动强制提交。</strong>
+          成绩按服务器保存的最新进度计分；未提交的输入项按空白处理。
+        </div>
+        <div v-if="result.competition && !result.thresholds_met" class="threshold-banner threshold-fail">
           <strong>未达到比赛阈值，本次得分记为 0 分。</strong>
           最低录入速度 {{ result.min_speed_cpm }} 字符/分钟（本次 {{ result.speed_cpm }}），
           最低正确率 {{ formatAccuracy(result.min_accuracy) }}（本次 {{ formatAccuracy(result.accuracy) }}）；
@@ -540,7 +568,7 @@ watch(
         </div>
         <div class="ph-stat">
           <span class="muted small">进度（题）</span>
-          <strong class="mono">{{ practice.answeredCount }} / {{ practice.total }}</strong>
+          <strong class="mono">{{ practice.answeredRows }} / {{ practice.totalRows }}</strong>
         </div>
         <div class="ph-stat">
           <span class="muted small">正确项</span>
@@ -553,6 +581,10 @@ watch(
         <div class="ph-stat">
           <span class="muted small">用时</span>
           <strong class="mono">{{ elapsedText }}</strong>
+        </div>
+        <div v-if="hasCountdown" class="ph-stat">
+          <span class="muted small">剩余时间</span>
+          <strong class="mono" :class="{ 'countdown-urgent': isCountdownUrgent }">{{ countdownText }}</strong>
         </div>
         <div class="ph-stat">
           <span class="muted small">已确认分段</span>
@@ -579,8 +611,8 @@ watch(
         <button
           class="btn btn-danger"
           type="button"
-          :disabled="submitting || cancelling || !practice.timingReady || !!practice.syncError"
-          @click="finish(true)"
+          :disabled="submitting || cancelling || !practice.isTimingReady || !!practice.syncError"
+          @click="completeAttempt({ confirmEarly: true })"
         >
           <template v-if="practice.completedElapsedMs !== null">
             {{ session.competition ? '重试提交答题' : '重试提交练习' }}
@@ -590,10 +622,10 @@ watch(
       </div>
 
       <div
-        v-if="!practice.timingReady && !practice.syncError"
+        v-if="!practice.isTimingReady && !practice.syncError"
         class="card notice-warn sync-banner"
       >
-        <span v-if="practice.syncOffline">
+        <span v-if="practice.isSyncOffline">
           网络已断开，正在等待与服务器确认题目已显示；确认后开始计时并允许输入。
         </span>
         <span v-else>正在与服务器确认题目已显示，确认后开始计时并允许输入…</span>
@@ -602,7 +634,7 @@ watch(
         {{ practice.syncError }}
       </div>
       <div
-        v-else-if="practice.completedElapsedMs !== null && practice.finishPending"
+        v-else-if="practice.completedElapsedMs !== null && practice.isFinishPending"
         class="card notice-warn sync-banner"
       >
         <span>
@@ -610,7 +642,7 @@ watch(
         </span>
       </div>
       <div
-        v-else-if="practice.syncOffline && practice.timingReady && !practice.finishPending"
+        v-else-if="practice.isSyncOffline && practice.isTimingReady && !practice.isFinishPending"
         class="card notice-warn sync-banner"
       >
         <span>
@@ -683,12 +715,12 @@ watch(
                       showErrorHints &&
                       practice.currentSeq !== q.seq &&
                       q.seq in entries &&
-                      entries[q.seq].input_values[index] === q.values[index],
+                      entries[q.seq].inputValues[index] === q.values[index],
                     'field-bad':
                       showErrorHints &&
                       practice.currentSeq !== q.seq &&
                       q.seq in entries &&
-                      entries[q.seq].input_values[index] !== q.values[index],
+                      entries[q.seq].inputValues[index] !== q.values[index],
                   }"
                 >
                   <template v-if="q.seq in entries && practice.currentSeq !== q.seq">
@@ -700,9 +732,9 @@ watch(
                       :aria-label="`修改第 ${q.seq} 题${col.header}输入`"
                       @click="beginEditRow(q.seq, index)"
                     >
-                      <span class="done-input">{{ entries[q.seq].input_values[index] || '（空）' }}</span>
+                      <span class="done-input">{{ entries[q.seq].inputValues[index] || '（空）' }}</span>
                     </button>
-                    <span v-else class="done-input">{{ entries[q.seq].input_values[index] || '（空）' }}</span>
+                    <span v-else class="done-input">{{ entries[q.seq].inputValues[index] || '（空）' }}</span>
                   </template>
                   <input
                     v-else-if="practice.currentSeq === q.seq"
@@ -716,9 +748,9 @@ watch(
                     spellcheck="false"
                     :aria-label="`输入${col.header}`"
                     :placeholder="col.header"
-                    :disabled="inputsLocked"
-                    @input="onFieldInput(index, $event)"
-                    @keydown.enter.prevent="onEnter(index)"
+                    :disabled="isInputLocked"
+                    @input="handleFieldInput(index, $event)"
+                    @keydown.enter.prevent="handleEnter(index)"
                   />
                   <span v-else class="todo-input">—</span>
                 </td>
@@ -738,7 +770,7 @@ watch(
         <template v-if="revisionAvailable">
           当前允许退回修改：点击已完成题目的任一输入项即可重新编辑该行并定位到该项，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
         </template>
-        <template v-else-if="completionLocked">
+        <template v-else-if="isCompletionLocked">
           答题已结束，不能再修改答案；如提交失败，可点击“结束{{ session.competition ? '答题' : '练习' }}”重试提交。
         </template>
         <template v-else>
@@ -819,10 +851,6 @@ watch(
 
 .ok {
   color: var(--success);
-}
-
-.bad {
-  color: var(--danger);
 }
 
 .practice-table-card {
@@ -1068,5 +1096,13 @@ kbd {
   gap: 10px;
   flex-wrap: wrap;
   margin-top: 22px;
+}
+
+.countdown-urgent {
+  color: var(--danger);
+}
+
+.auto-submit-banner {
+  margin-top: 14px;
 }
 </style>

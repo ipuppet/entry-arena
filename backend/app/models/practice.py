@@ -8,13 +8,18 @@ from app.extensions import db
 from app.services import scoring
 from app.utils import to_iso, to_iso_ms, utcnow
 
-SESSION_STATUSES = ("in_progress", "finished", "abandoned")
-
-
-class PracticeSession(db.Model):
-    __tablename__ = "practice_sessions"
+class AnswerSession(db.Model):
+    __tablename__ = "answer_sessions"
     __table_args__ = (
-        db.Index("ix_practice_sessions_user_started", "user_id", "started_at"),
+        db.Index("ix_answer_sessions_user_started", "user_id", "started_at"),
+        # History / stats / quota queries all filter user_id + status and order
+        # by started_at; the single-column index above only covers user_id.
+        db.Index(
+            "ix_answer_sessions_user_status_started",
+            "user_id",
+            "status",
+            "started_at",
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -41,10 +46,10 @@ class PracticeSession(db.Model):
     )
     min_speed_cpm = db.Column(db.Integer, nullable=True)
     min_accuracy = db.Column(db.Float, nullable=True)
-    total_count = db.Column(db.Integer, nullable=False, default=0)
-    answered_count = db.Column(db.Integer, nullable=False, default=0)
-    correct_count = db.Column(db.Integer, nullable=False, default=0)
-    wrong_count = db.Column(db.Integer, nullable=False, default=0)
+    total_cells = db.Column(db.Integer, nullable=False, default=0)
+    scored_cells = db.Column(db.Integer, nullable=False, default=0)
+    correct_cells = db.Column(db.Integer, nullable=False, default=0)
+    wrong_cells = db.Column(db.Integer, nullable=False, default=0)
     score = db.Column(db.Float, nullable=False, default=0)
     raw_score = db.Column(db.Float, nullable=False, default=0)
     accuracy = db.Column(db.Float, nullable=False, default=0.0)
@@ -53,7 +58,7 @@ class PracticeSession(db.Model):
     weighted_speed_cpm = db.Column(db.Float, nullable=False, default=0.0)
     speed_factor = db.Column(db.Float, nullable=False, default=0.0)
     accuracy_factor = db.Column(db.Float, nullable=False, default=0.0)
-    threshold_met = db.Column(db.Boolean, nullable=False, default=True)
+    thresholds_met = db.Column(db.Boolean, nullable=False, default=True)
     duration_ms = db.Column(db.Integer, nullable=False, default=0)
     status = db.Column(db.String(16), nullable=False, default="in_progress")
     started_at = db.Column(db.DateTime, nullable=False, default=utcnow)
@@ -63,22 +68,28 @@ class PracticeSession(db.Model):
     timing_started_at = db.Column(db.DateTime, nullable=True)
     checkpoint_seq = db.Column(db.Integer, nullable=False, default=0)
     checkpoint_hash = db.Column(db.String(64), nullable=False, default="")
+    # Latest canonical checkpoint snapshot.  Retained server-side so a timed
+    # competition can force-submit an unfinished attempt at its deadline even
+    # when the participant's browser is gone or offline.
+    latest_snapshot = db.Column(db.JSON, nullable=True)
+    # True when the competition deadline finalized this attempt for the user.
+    auto_submitted = db.Column(db.Boolean, nullable=False, default=False)
     finished_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
-    user = db.relationship("User", backref=db.backref("practice_sessions", lazy="dynamic"))
+    user = db.relationship("User", backref=db.backref("answer_sessions", lazy="dynamic"))
     bank = db.relationship("QuestionBank")
     competition = db.relationship("Competition", back_populates="sessions")
-    answers = db.relationship(
-        "PracticeAnswer",
+    questions = db.relationship(
+        "SessionQuestion",
         back_populates="session",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        order_by="PracticeAnswer.seq",
+        order_by="SessionQuestion.seq",
         lazy="selectin",
     )
     checkpoints = db.relationship(
-        "PracticeCheckpoint",
+        "SessionCheckpoint",
         back_populates="session",
         cascade="all, delete-orphan",
         passive_deletes=True,
@@ -117,10 +128,10 @@ class PracticeSession(db.Model):
             "bank_name": self.bank_name,
             "columns": [dict(column) for column in (self.columns or [])],
             # Scoring counts are answer cells (rows × selected columns).
-            "total_count": self.total_count,
-            "answered_count": self.answered_count,
-            "correct_count": self.correct_count,
-            "wrong_count": self.wrong_count,
+            "total_cells": self.total_cells,
+            "scored_cells": self.scored_cells,
+            "correct_cells": self.correct_cells,
+            "wrong_cells": self.wrong_cells,
             "score": self.score,
             "raw_score": self.raw_score,
             "accuracy": self.accuracy,
@@ -129,7 +140,7 @@ class PracticeSession(db.Model):
             "weighted_speed_cpm": self.weighted_speed_cpm,
             "speed_factor": self.speed_factor,
             "accuracy_factor": self.accuracy_factor,
-            "threshold_met": bool(self.threshold_met),
+            "thresholds_met": bool(self.thresholds_met),
             "min_speed_cpm": self.min_speed_cpm,
             "min_accuracy": self.min_accuracy,
             "duration_ms": self.duration_ms,
@@ -139,6 +150,7 @@ class PracticeSession(db.Model):
             "server_elapsed_ms": server_elapsed_ms,
             "checkpoint_seq": self.checkpoint_seq,
             "checkpoint_hash": self.checkpoint_hash,
+            "auto_submitted": bool(self.auto_submitted),
             "status": self.status,
             "started_at": to_iso(self.started_at),
             "finished_at": to_iso(self.finished_at),
@@ -150,6 +162,8 @@ class PracticeSession(db.Model):
                     "status": self.competition.status,
                     "show_error_hints": self.competition.show_error_hints,
                     "allow_answer_revision": self.competition.allow_answer_revision,
+                    "countdown_seconds": self.competition.countdown_seconds or 0,
+                    "deadline_at": to_iso(self.competition.deadline_at),
                 }
                 if self.competition
                 else None
@@ -162,7 +176,7 @@ class PracticeSession(db.Model):
                 "username": self.user.username,
             }
         if include_answers:
-            ordered_answers = sorted(self.answers, key=lambda answer: answer.seq)
+            ordered_answers = list(self.questions)
             scoring_results: list[dict] = []
             for answer in ordered_answers:
                 targets = list(answer.target_values or [])
@@ -176,7 +190,7 @@ class PracticeSession(db.Model):
                 )
             by_seq = {
                 result["seq"]: result
-                for result in scoring.apply_attempt_scope(scoring_results)
+                for result in scoring.mark_fields_in_scope(scoring_results)
             }
             data["answers"] = [
                 answer.to_dict(by_seq[answer.seq]) for answer in ordered_answers
@@ -184,24 +198,27 @@ class PracticeSession(db.Model):
         return data
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"<PracticeSession {self.uuid} {self.status}>"
+        return f"<AnswerSession {self.uuid} {self.status}>"
 
 
-class PracticeAnswer(db.Model):
-    __tablename__ = "practice_answers"
+class SessionQuestion(db.Model):
+    __tablename__ = "session_questions"
     __table_args__ = (
-        db.UniqueConstraint("session_id", "seq", name="uq_practice_answers_session_seq"),
+        db.UniqueConstraint("session_id", "seq", name="uq_session_questions_session_seq"),
     )
 
     id = db.Column(db.Integer, primary_key=True)
     session_id = db.Column(
         db.Integer,
-        db.ForeignKey("practice_sessions.id", ondelete="CASCADE"),
+        db.ForeignKey("answer_sessions.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     question_id = db.Column(
-        db.Integer, db.ForeignKey("questions.id", ondelete="SET NULL"), nullable=True
+        db.Integer,
+        db.ForeignKey("questions.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     seq = db.Column(db.Integer, nullable=False)
     # Snapshot of the selected target values at session creation time.
@@ -211,19 +228,11 @@ class PracticeAnswer(db.Model):
     elapsed_ms = db.Column(db.Integer, nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
 
-    session = db.relationship("PracticeSession", back_populates="answers")
+    session = db.relationship("AnswerSession", back_populates="questions")
 
-    def to_dict(self, scoring_result: dict | None = None) -> dict:
+    def to_dict(self, scoring_result: dict) -> dict:
         targets = list(self.target_values or [])
         inputs = list(self.input_values) if self.input_values is not None else None
-        if scoring_result is None:
-            # Standalone use treats this row as the whole attempt.  Session
-            # serialization passes the shared result after applying the global
-            # last-entered cutoff.
-            raw_inputs = inputs if inputs is not None else [""] * len(targets)
-            scoring_result = scoring.evaluate(
-                self.seq, targets, raw_inputs, self.elapsed_ms
-            )
         return {
             "seq": self.seq,
             "target_values": targets,
@@ -235,25 +244,26 @@ class PracticeAnswer(db.Model):
         }
 
 
-class PracticeCheckpoint(db.Model):
+class SessionCheckpoint(db.Model):
     """Receipt-anchored progress checkpoint for one timed attempt.
 
-    Only a hash of the canonical progress snapshot is retained; the raw typed
-    draft continues to live in the client's local cache.  Keeping the receive
-    timeline lets reviewers distinguish gradual server-observed progress from
-    an answer delivered in one instantaneous burst.
+    Each checkpoint row stores only a hash of the canonical progress snapshot;
+    the latest canonical snapshot (including the current draft) is kept
+    separately on the session for the countdown force-submit.  Keeping the
+    receive timeline lets reviewers distinguish gradual server-observed
+    progress from an answer delivered in one instantaneous burst.
     """
 
-    __tablename__ = "practice_checkpoints"
+    __tablename__ = "session_checkpoints"
     __table_args__ = (
-        db.UniqueConstraint("session_id", "seq", name="uq_practice_checkpoints_session_seq"),
-        db.Index("ix_practice_checkpoints_session_received", "session_id", "received_at"),
+        db.UniqueConstraint("session_id", "seq", name="uq_session_checkpoints_session_seq"),
+        db.Index("ix_session_checkpoints_session_received", "session_id", "received_at"),
     )
 
     id = db.Column(db.Integer, primary_key=True)
     session_id = db.Column(
         db.Integer,
-        db.ForeignKey("practice_sessions.id", ondelete="CASCADE"),
+        db.ForeignKey("answer_sessions.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -263,7 +273,7 @@ class PracticeCheckpoint(db.Model):
     char_count = db.Column(db.Integer, nullable=False, default=0)
     row_count = db.Column(db.Integer, nullable=False, default=0)
 
-    session = db.relationship("PracticeSession", back_populates="checkpoints")
+    session = db.relationship("AnswerSession", back_populates="checkpoints")
 
     def to_dict(self) -> dict:
         return {

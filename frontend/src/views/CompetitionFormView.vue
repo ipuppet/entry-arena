@@ -6,7 +6,7 @@ import { notify } from '../notify'
 import {
   ANSWER_REVISION_OPTIONS,
   ERROR_HINT_OPTIONS,
-  columnsText,
+  columnsLabel,
   competitionStatusLabel,
   formatAccuracy,
 } from '../utils/format'
@@ -18,41 +18,45 @@ const router = useRouter()
 const uuid = computed(() => route.params.uuid || '')
 const isEdit = computed(() => !!uuid.value)
 
-const loading = ref(true)
-const saving = ref(false)
-const locked = ref('')
-const sets = ref([])
+const isLoading = ref(true)
+const submitting = ref(false)
+const lockedMessage = ref('')
+const competitionSets = ref([])
 
 const title = ref('')
 const description = ref('')
 const bankUuid = ref('')
-const minSpeed = ref(0)
+const minSpeedCpm = ref(0)
 const minAccuracyPercent = ref(0)
 const selectedColumnKeys = ref([])
 const hintMode = ref('inherit')
 const revisionMode = ref('inherit')
 const visibility = ref('public')
+const countdownMinutes = ref(0)
 
-const selectedSet = computed(() => sets.value.find((s) => s.uuid === bankUuid.value) || null)
+const selectedSetBank = computed(() => competitionSets.value.find((s) => s.uuid === bankUuid.value) || null)
 
-function cleanAccuracy() {
+function accuracyPercentToRatio() {
   const pct = Number(minAccuracyPercent.value)
   if (!Number.isFinite(pct)) return 0
   return Math.round(pct * 100) / 10000
 }
 
-const validation = computed(() => {
+const validationMessage = computed(() => {
   if (!title.value.trim()) return '请填写比赛标题'
   if (title.value.trim().length > 80) return '比赛标题不能超过 80 个字符'
   if (description.value.length > 500) return '比赛说明不能超过 500 个字符'
   if (!bankUuid.value) return '请选择一个比赛套题'
-  const speed = Number(minSpeed.value)
+  const speed = Number(minSpeedCpm.value)
   if (!Number.isInteger(speed) || speed < 0 || speed > 30000)
     return '最低录入速度必须是 0–30000 之间的整数（字符/分钟）'
   const pct = Number(minAccuracyPercent.value)
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) return '最低正确率必须在 0–100 之间'
-  if (cleanAccuracy() > 1) return '最低正确率不能超过 100%'
-  const availableKeys = new Set((selectedSet.value?.columns || []).map((col) => col.key))
+  if (accuracyPercentToRatio() > 1) return '最低正确率不能超过 100%'
+  const minutes = Number(countdownMinutes.value)
+  if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440)
+    return '倒计时必须在 0–1440 分钟之间（0 表示不限时）'
+  const availableKeys = new Set((selectedSetBank.value?.columns || []).map((col) => col.key))
   if (selectedColumnKeys.value.length === 0) return '请至少选择 1 个比赛使用列'
   if (selectedColumnKeys.value.some((key) => !availableKeys.has(key))) {
     return '所选的比赛列已不在当前套题中，请重新勾选'
@@ -60,25 +64,25 @@ const validation = computed(() => {
   return ''
 })
 
-const canSave = computed(() => !validation.value && !saving.value && !locked.value)
+const canSave = computed(() => !validationMessage.value && !submitting.value && !lockedMessage.value)
 
 async function load() {
-  loading.value = true
+  isLoading.value = true
   try {
     const { data: setsData } = await api.get('/competitions/sets')
-    sets.value = setsData.items
+    competitionSets.value = setsData.items
     if (isEdit.value) {
       const { data } = await api.get(`/competitions/${uuid.value}`)
       const c = data.competition
       if (!c.is_creator) {
-        locked.value = '只有比赛创建者可以编辑该比赛。'
+        lockedMessage.value = '只有比赛创建者可以编辑该比赛。'
       } else if (c.status !== 'draft' && c.status !== 'open') {
-        locked.value = `比赛当前状态为「${competitionStatusLabel(c.status)}」，不能再修改设置。`
+        lockedMessage.value = `比赛当前状态为「${competitionStatusLabel(c.status)}」，不能再修改设置。`
       }
       title.value = c.title
       description.value = c.description || ''
       bankUuid.value = c.bank_uuid || ''
-      minSpeed.value = c.min_speed_cpm
+      minSpeedCpm.value = c.min_speed_cpm
       minAccuracyPercent.value = Math.round(Number(c.min_accuracy || 0) * 10000) / 100
       hintMode.value =
         c.show_error_hints === null || c.show_error_hints === undefined
@@ -93,7 +97,8 @@ async function load() {
             ? 'true'
             : 'false'
       visibility.value = c.visibility === 'private' ? 'private' : 'public'
-      const available = (sets.value.find((s) => s.uuid === bankUuid.value)?.columns || []).map(
+      countdownMinutes.value = Math.round(Number(c.countdown_seconds || 0) / 60 * 100) / 100
+      const available = (competitionSets.value.find((s) => s.uuid === bankUuid.value)?.columns || []).map(
         (col) => col.key
       )
       const wanted = new Set((c.columns || []).map((col) => col.key))
@@ -103,7 +108,7 @@ async function load() {
   } catch {
     // toast shown by interceptor
   } finally {
-    loading.value = false
+    isLoading.value = false
   }
 }
 
@@ -112,28 +117,29 @@ function payload() {
     title: title.value.trim(),
     description: description.value.trim(),
     bank_uuid: bankUuid.value,
-    min_speed_cpm: Number(minSpeed.value),
-    min_accuracy: cleanAccuracy(),
+    min_speed_cpm: Number(minSpeedCpm.value),
+    min_accuracy: accuracyPercentToRatio(),
     column_keys: selectedColumnKeys.value,
     show_error_hints: hintMode.value === 'inherit' ? null : hintMode.value === 'true',
     allow_answer_revision:
       revisionMode.value === 'inherit' ? null : revisionMode.value === 'true',
     visibility: visibility.value,
+    countdown_seconds: Math.round(Number(countdownMinutes.value || 0) * 60),
   }
 }
 
-function onBankChange(event) {
+function handleBankChange(event) {
   const nextUuid = event?.target?.value ?? bankUuid.value
-  const nextSet = sets.value.find((s) => s.uuid === nextUuid)
+  const nextSet = competitionSets.value.find((s) => s.uuid === nextUuid)
   selectedColumnKeys.value = (nextSet?.columns || []).map((col) => col.key)
 }
 
-async function save(publish = false) {
+async function submitCompetition({ publish }) {
   if (!canSave.value) {
-    if (validation.value) notify(validation.value, 'error')
+    if (validationMessage.value) notify(validationMessage.value, 'error')
     return
   }
-  saving.value = true
+  submitting.value = true
   try {
     let data
     if (isEdit.value) {
@@ -152,8 +158,16 @@ async function save(publish = false) {
   } catch {
     // toast shown by interceptor; stay on page to keep input
   } finally {
-    saving.value = false
+    submitting.value = false
   }
+}
+
+async function saveDraft() {
+  await submitCompetition({ publish: false })
+}
+
+async function saveAndPublish() {
+  await submitCompetition({ publish: true })
 }
 
 onMounted(load)
@@ -168,11 +182,11 @@ onMounted(load)
       </div>
     </div>
 
-    <div v-if="loading" class="card loading-block"><span class="spinner"></span>加载中…</div>
+    <div v-if="isLoading" class="card loading-block"><span class="spinner"></span>加载中…</div>
 
-    <div v-else-if="locked" class="card">
+    <div v-else-if="lockedMessage" class="card">
       <h2>无法编辑</h2>
-      <p>{{ locked }}</p>
+      <p>{{ lockedMessage }}</p>
       <RouterLink class="btn btn-primary" :to="{ name: 'competition-detail', params: { uuid } }">返回比赛详情</RouterLink>
     </div>
 
@@ -196,31 +210,48 @@ onMounted(load)
       </div>
 
       <div class="form-row">
+        <label class="form-label" for="comp-countdown">倒计时（分钟）</label>
+        <input
+          id="comp-countdown"
+          v-model.number="countdownMinutes"
+          class="input"
+          type="number"
+          min="0"
+          max="1440"
+          step="0.5"
+          style="max-width: 240px"
+        />
+        <div class="form-hint">
+          0 表示不限时。倒计时从创建者点击「开始比赛」时起算；归零后系统会自动强制提交所有进行中的答题并结束比赛，未提交的答题按服务器已确认的最新进度计分。比赛开始后倒计时锁定。
+        </div>
+      </div>
+
+      <div class="form-row">
         <label class="form-label" for="comp-set">比赛套题 *</label>
         <select
-          v-if="sets.length"
+          v-if="competitionSets.length"
           id="comp-set"
           v-model="bankUuid"
           class="select"
           style="max-width: 520px"
-          @change="onBankChange"
+          @change="handleBankChange"
         >
           <option value="" disabled>请选择套题</option>
-          <option v-for="s in sets" :key="s.uuid" :value="s.uuid">
+          <option v-for="s in competitionSets" :key="s.uuid" :value="s.uuid">
             {{ s.name }}（{{ s.question_count }} 题 · {{ s.owner?.nickname || '—' }}）
           </option>
         </select>
         <div v-else class="empty small">
           暂无可用套题。需要管理员先在「审核 → 套题管理」中，把已通过且公开的题库指定为比赛套题。
         </div>
-        <div v-if="selectedSet" class="form-hint">
-          {{ selectedSet.description || '暂无描述' }} · 共 {{ selectedSet.question_count }} 题 · 列：{{ columnsText(selectedSet.columns) }}
+        <div v-if="selectedSetBank" class="form-hint">
+          {{ selectedSetBank.description || '暂无描述' }} · 共 {{ selectedSetBank.question_count }} 题 · 列：{{ columnsLabel(selectedSetBank.columns) }}
         </div>
       </div>
 
-      <div v-if="selectedSet" class="form-row">
+      <div v-if="selectedSetBank" class="form-row">
         <span class="form-label">比赛使用列 *</span>
-        <ColumnPicker :columns="selectedSet.columns" v-model="selectedColumnKeys" />
+        <ColumnPicker :columns="selectedSetBank.columns" v-model="selectedColumnKeys" />
         <div class="form-hint">
           默认全选；创建者统一设置比赛使用的列，所有参赛者使用同一套列。未勾选的列不显示、不判定，也不计入速度。
         </div>
@@ -266,7 +297,7 @@ onMounted(load)
           <label class="form-label" for="comp-speed">最低录入速度（字符/分钟）</label>
           <input
             id="comp-speed"
-            v-model.number="minSpeed"
+            v-model.number="minSpeedCpm"
             class="input"
             type="number"
             min="0"
@@ -296,20 +327,22 @@ onMounted(load)
       </div>
 
       <div class="threshold-preview notice-warn">
+        <strong>倒计时：</strong>
+        {{ Number(countdownMinutes) > 0 ? `${Number(countdownMinutes)} 分钟，到点自动强制提交` : '不限时' }}；
         <strong>当前阈值：</strong>
-        速度 ≥ {{ Number(minSpeed) || 0 }} 字符/分钟，正确率 ≥
-        {{ formatAccuracy(cleanAccuracy()) }}；达到阈值后按综合评分计分，低于任一阈值得分记为 0 分。
+        速度 ≥ {{ Number(minSpeedCpm) || 0 }} 字符/分钟，正确率 ≥
+        {{ formatAccuracy(accuracyPercentToRatio()) }}；达到阈值后按综合评分计分，低于任一阈值得分记为 0 分。
         <RouterLink to="/scoring">计分说明</RouterLink>
       </div>
 
-      <p v-if="validation && (title || bankUuid)" class="form-error">{{ validation }}</p>
+      <p v-if="validationMessage && (title || bankUuid)" class="form-error">{{ validationMessage }}</p>
 
       <div class="row-actions" style="margin-top: 16px">
-        <button class="btn btn-primary" type="button" :disabled="!canSave" @click="save(false)">
-          <span v-if="saving" class="spinner"></span>{{ isEdit ? '保存修改' : '保存为草稿' }}
+        <button class="btn btn-primary" type="button" :disabled="!canSave" @click="saveDraft">
+          <span v-if="submitting" class="spinner"></span>{{ isEdit ? '保存修改' : '保存为草稿' }}
         </button>
-        <button v-if="!isEdit" class="btn" type="button" :disabled="!canSave" @click="save(true)">
-          <span v-if="saving" class="spinner"></span>保存并发布
+        <button v-if="!isEdit" class="btn" type="button" :disabled="!canSave" @click="saveAndPublish">
+          <span v-if="submitting" class="spinner"></span>保存并发布
         </button>
         <RouterLink class="btn btn-ghost" :to="isEdit ? `/competitions/${uuid}` : '/competitions'">取消</RouterLink>
       </div>

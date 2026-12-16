@@ -11,7 +11,7 @@ from flask import current_app, request
 
 
 def utcnow() -> datetime:
-    """Naive UTC datetime (SQLite has no timezone support)."""
+    """Naive UTC datetime (stored in PostgreSQL timestamp without time zone)."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
@@ -84,7 +84,7 @@ def parse_pagination():
         raise ApiError("INVALID_PAGINATION", "page_size 必须是正整数", 400)
     if page < 1 or page_size < 1:
         raise ApiError("INVALID_PAGINATION", "page 和 page_size 必须是正整数", 400)
-    # Prevent absurd OFFSET values from reaching SQLite and overflowing its
+    # Prevent absurd OFFSET values from reaching the database and overflowing its
     # 64-bit integer binding.
     if page > 100000:
         raise ApiError("INVALID_PAGINATION", "page 不能超过 100000", 400)

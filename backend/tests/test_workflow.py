@@ -976,11 +976,11 @@ def test_checkpoint_chain_ack_and_terminal_atomicity(app, make_user):
     assert [item["seq"] for item in detail["checkpoints"]] == [1, 2, 3]
     assert detail["checkpoints"][2]["content_hash"] == result["checkpoint_hash"]
 
-    # A retried finish is a read of the recorded result, even with an old
-    # payload; it cannot alter answers, score or append another checkpoint.
+    # A retried finish is a read of the recorded result; it cannot alter
+    # answers, score or append another checkpoint.
     retry_finish = alice.post(
         f"/api/practice/sessions/{session_uuid}/finish",
-        json={"completed_elapsed_ms": 1, "answers": [], "checkpoint": {}},
+        json={"answers": [], "checkpoint": {}},
     )
     assert retry_finish.status_code == 200, retry_finish.get_json()
     assert retry_finish.get_json()["session"]["score"] == result["score"]

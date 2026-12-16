@@ -11,35 +11,41 @@ FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 
 cd "$BACKEND"
 if ! command -v uv >/dev/null 2>&1; then
-  echo "未找到 uv，请先安装：https://docs.astral.sh/uv/getting-started/installation/" >&2
+  echo "uv not found: install it first: https://docs.astral.sh/uv/getting-started/installation/" >&2
   exit 1
 fi
 
-echo "==> 同步后端依赖 (uv)"
+# PostgreSQL 是唯一支持的数据库：从环境变量或 backend/.env 读取 DATABASE_URL。
+if [ -z "${DATABASE_URL:-}" ] && [ ! -f "$BACKEND/.env" ]; then
+  echo "Database not configured: set DATABASE_URL=postgresql+psycopg://... or create backend/.env" >&2
+  exit 1
+fi
+
+echo "==> Syncing backend dependencies (uv)"
 uv sync --locked
 
 export FLASK_APP=wsgi
 export FLASK_DEBUG=0
-echo "==> 应用数据库迁移"
+echo "==> Applying database migrations (PostgreSQL)"
 uv run --locked flask db upgrade
 
-echo "==> 启动 Flask API: http://127.0.0.1:${BACKEND_PORT}"
+echo "==> Starting Flask API: http://127.0.0.1:${BACKEND_PORT}"
 uv run --locked flask run --host 127.0.0.1 --port "$BACKEND_PORT" --no-reload &
 BACKEND_PID=$!
 
 cleanup() {
   echo
-  echo "==> 停止服务"
+  echo "==> Stopping services"
   kill "$BACKEND_PID" 2>/dev/null || true
   wait "$BACKEND_PID" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
 cd "$FRONTEND"
-if [ ! -d node_modules ]; then
-  echo "==> 安装前端依赖"
-  npm install --no-audit --no-fund
+if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  echo "==> Installing frontend dependencies (npm ci)"
+  npm ci --no-audit --no-fund
 fi
 
-echo "==> 启动 Vite: http://127.0.0.1:${FRONTEND_PORT} （/api 代理到 Flask:${BACKEND_PORT}）"
+echo "==> Starting Vite: http://127.0.0.1:${FRONTEND_PORT} (/api proxied to Flask:${BACKEND_PORT})"
 VITE_API_TARGET="http://127.0.0.1:${BACKEND_PORT}" npm run dev -- --port "$FRONTEND_PORT" --host 127.0.0.1

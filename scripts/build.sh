@@ -8,13 +8,22 @@ FRONTEND="$ROOT/frontend"
 
 cd "$FRONTEND"
 
-if [ ! -d node_modules ]; then
-  echo "==> 安装前端依赖"
-  npm install --no-audit --no-fund
+if ! command -v npm >/dev/null 2>&1; then
+  echo "npm not found: install Node.js (>= 20) first" >&2
+  exit 1
 fi
 
-echo "==> 构建前端 (vite build)"
+# 依据 package-lock.json 安装，避免 npm install 解析出与锁文件不同的版本。
+if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  echo "==> Installing frontend dependencies (npm ci)"
+  npm ci --no-audit --no-fund
+fi
+
+echo "==> Linting (eslint)"
+npm run lint
+
+echo "==> Building frontend (vite build)"
 npm run build
 
-echo "完成：构建产物在 frontend/dist，请将其独立部署到静态站点。"
-echo "API 地址由构建时的 VITE_API_BASE_URL 决定；后端需配置 FRONTEND_ORIGINS。"
+echo "Done: build output is in frontend/dist; deploy it to a static host separately."
+echo "The API URL is determined at build time by VITE_API_BASE_URL; configure FRONTEND_ORIGINS on the backend."

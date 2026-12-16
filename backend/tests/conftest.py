@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from app import create_app
@@ -9,17 +11,37 @@ from app.extensions import db
 from app.models.user import User
 from app.utils import utcnow
 
+# Tests run against a dedicated PostgreSQL database.  Point TEST_DATABASE_URL
+# at a scratch database: every test drops and recreates all tables.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
+
+
+def _require_test_database_url():
+    if not TEST_DATABASE_URL:
+        raise RuntimeError(
+            "测试需要 PostgreSQL：请设置 TEST_DATABASE_URL，例如 "
+            "TEST_DATABASE_URL=postgresql+psycopg://entry_arena:密码@127.0.0.1:5432/entry_arena_test"
+        )
+    return TEST_DATABASE_URL
+
+
+@pytest.fixture(scope="session")
+def test_database_url():
+    return _require_test_database_url()
+
 
 @pytest.fixture
-def app(tmp_path):
+def app(test_database_url):
     app = create_app(
         {
             "TESTING": True,
             "SECRET_KEY": "test-secret",
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'test.db'}",
+            "SQLALCHEMY_DATABASE_URI": test_database_url,
         }
     )
     with app.app_context():
+        db.session.remove()
+        db.drop_all()
         db.create_all()
     yield app
     with app.app_context():

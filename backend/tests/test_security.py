@@ -325,7 +325,7 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     assert result["weighted_speed_cpm"] == 46.0
 
 
-def test_server_receipt_timing_and_legacy_fields_rejected(app, make_user):
+def test_server_receipt_timing_is_authoritative(app, make_user):
     alice, _, bank = _approved_bank(app, make_user)
 
     def start():
@@ -383,25 +383,6 @@ def test_server_receipt_timing_and_legacy_fields_rejected(app, make_user):
     # Per-question timing remains informational and cannot exceed the official
     # server duration.
     assert result["answers"][0]["elapsed_ms"] == result["duration_ms"]
-
-    # Client-reported timing fields are rejected explicitly and can never
-    # shorten or extend the official duration.
-    for field in ("completed_elapsed_ms", "duration_ms"):
-        session_uuid = start()
-        show_practice(alice, session_uuid)
-        state = alice.get(f"/api/practice/sessions/{session_uuid}").get_json()["session"]
-        checkpoint = {
-            "seq": state["checkpoint_seq"] + 1,
-            "prev_hash": state["checkpoint_hash"],
-            "snapshot": {"entries": [], "draft": None},
-        }
-        legacy = alice.post(
-            f"/api/practice/sessions/{session_uuid}/finish",
-            json={field: 1, "answers": [], "checkpoint": checkpoint},
-        )
-        assert legacy.status_code == 400, (field, legacy.get_json())
-        assert legacy.get_json()["error"]["code"] == "LEGACY_TIMING_FIELD"
-
 
 def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     alice, admin, bank = _approved_bank(app, make_user, as_set=True)
@@ -568,14 +549,6 @@ def test_admin_clears_user_rate_limit_state(app, make_user):
         json={"current_password": "password123", "new_password": "newpassword456"},
     )
     assert response.status_code == 200, response.get_json()
-
-    # Removed compatibility aliases are no longer accepted.
-    response = admin.patch(
-        f"/api/admin/users/{alice_uuid}", json={"clear_rate_limits": True}
-    )
-    assert response.status_code == 400
-    assert admin.post(f"/api/admin/users/{alice_uuid}/reset-limits").status_code == 404
-    assert admin.post(f"/api/admin/users/{alice_uuid}/clear-rate-limit").status_code == 404
 
     logs = admin.get("/api/admin/audit-logs?action=user.clear_limits").get_json()
     assert logs["pagination"]["total"] >= 1

@@ -17,7 +17,7 @@ def test_seed_demo_and_create_admin(app):
     assert first.exit_code == 0, first.output
     second = runner.invoke(args=["seed-demo", "--admin-password", "adminpass123"])
     assert second.exit_code == 0, second.output
-    assert "跳过" in second.output
+    assert "already exists, skipping" in second.output
 
     created = runner.invoke(
         args=["create-admin", "--username", "admin2", "--password", "adminpass123"]

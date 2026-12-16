@@ -9,7 +9,5 @@ __pycache__
 .env.*
 instance
 *.db
-*.sqlite
-*.sqlite3
 tests
 *.log

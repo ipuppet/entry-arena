@@ -40,10 +40,25 @@ def validate_secret(value, *, testing: bool = False) -> None:
         or len(set(value)) < 8
     ):
         raise RuntimeError(
-            "SECRET_KEY 未配置或强度不足：请在 backend/.env 或环境变量中设置"
-            "至少 32 位的随机字符串（例如 python -c \"import secrets;"
-            "print(secrets.token_hex(32))\"）。"
+            "SECRET_KEY is missing or too weak: set a random string of at least 32 "
+            "characters in backend/.env or the environment (for example: "
+            "python -c \"import secrets; print(secrets.token_hex(32))\")."
         )
+
+
+def validate_database_url(value) -> str:
+    """Require a PostgreSQL URL using the psycopg 3 driver."""
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError(
+            "DATABASE_URL is not configured: set a PostgreSQL connection URL, for "
+            "example postgresql+psycopg://entry_arena:password@127.0.0.1:5432/entry_arena"
+        )
+    url = value.strip()
+    if not url.startswith("postgresql+psycopg://"):
+        raise RuntimeError(
+            "Only PostgreSQL is supported (DATABASE_URL must start with postgresql+psycopg://)"
+        )
+    return url
 
 
 def _env_int(name: str, default: int) -> int:
@@ -53,7 +68,7 @@ def _env_int(name: str, default: int) -> int:
     try:
         return int(raw)
     except ValueError as exc:
-        raise RuntimeError(f"{name} 必须是整数") from exc
+        raise RuntimeError(f"{name} must be an integer") from exc
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -76,14 +91,19 @@ class Config:
     # no fixed fallback: create_app() refuses to start with a missing/weak key.
     SECRET_KEY = os.environ.get("SECRET_KEY")
 
-    # `sqlite:///` with three slashes is relative to the Flask instance folder,
-    # so keep an absolute URL as the default to make the location explicit.
-    SQLALCHEMY_DATABASE_URI = os.environ.get(
-        "DATABASE_URL",
-        f"sqlite:///{BASE_DIR / 'instance' / 'entry-arena.db'}",
-    )
+    # PostgreSQL only.  The URL comes from DATABASE_URL and must use the
+    # postgresql+psycopg:// driver prefix.
+    SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "")
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_ENGINE_OPTIONS = {"future": True}
+    # gthread workers serve up to THREADS requests at once; the default
+    # SQLAlchemy pool (5 + 10 overflow) would make bursts wait for a
+    # connection.  Keep the pool configurable and recycle stale connections.
+    SQLALCHEMY_ENGINE_OPTIONS = {
+        "pool_pre_ping": True,
+        "pool_size": _env_int("DB_POOL_SIZE", 10),
+        "max_overflow": _env_int("DB_MAX_OVERFLOW", 20),
+        "pool_recycle": _env_int("DB_POOL_RECYCLE_SECONDS", 1800),
+    }
 
     SESSION_COOKIE_HTTPONLY = True
     # Cross-site frontend deployments (for example app.example.com calling

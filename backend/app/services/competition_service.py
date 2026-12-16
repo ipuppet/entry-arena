@@ -141,7 +141,7 @@ def _generate_join_code() -> str:
         exists = db.session.scalar(select(Competition.id).where(Competition.join_code == code))
         if not exists:
             return code
-    raise RuntimeError("无法生成唯一邀请码")  # pragma: no cover
+    raise RuntimeError("Failed to generate a unique invite code")  # pragma: no cover
 
 
 def _deadline_grace_seconds() -> float:
@@ -554,9 +554,7 @@ def _force_finish_competition_locked(comp: Competition, now, deadline) -> Compet
 
     Unlike a manual host finish (which abandons unfinished attempts), the
     countdown is the end of the attempt: whatever the participant had confirmed
-    is scored and the leaderboard includes them.  Any in-progress session that
-    is not linked to an in-progress participant (legacy/broken data) is still
-    abandoned safely.
+    is scored and the leaderboard includes them.
     """
     participants = db.session.scalars(
         select(CompetitionParticipant)
@@ -567,31 +565,18 @@ def _force_finish_competition_locked(comp: Competition, now, deadline) -> Compet
         if participant.status != "in_progress":
             continue
         session = participant.session
-        if session is not None and session.status == "in_progress":
-            max_duration_ms = None
-            if deadline is not None and session.timing_started_at is not None:
-                max_duration_ms = max(
-                    0,
-                    int((deadline - session.timing_started_at).total_seconds() * 1000),
-                )
-            practice_service.force_finish_session_locked(
-                session,
-                participant,
-                now=now,
-                max_duration_ms=max_duration_ms,
+        max_duration_ms = None
+        if deadline is not None and session.timing_started_at is not None:
+            max_duration_ms = max(
+                0,
+                int((deadline - session.timing_started_at).total_seconds() * 1000),
             )
-        else:
-            participant.status = "abandoned"
-            participant.finished_at = now
-    orphans = db.session.scalars(
-        select(AnswerSession).where(
-            AnswerSession.competition_id == comp.id,
-            AnswerSession.status == "in_progress",
+        practice_service.force_finish_session_locked(
+            session,
+            participant,
+            now=now,
+            max_duration_ms=max_duration_ms,
         )
-    ).all()
-    for session in orphans:
-        session.status = "abandoned"
-        session.finished_at = now
     comp.status = "finished"
     comp.finished_at = deadline or now
     comp.updated_at = now
@@ -647,8 +632,7 @@ def _finish_competition_locked(comp: Competition, user: User) -> Competition:
     if comp.status != "running":
         raise ApiError("INVALID_STATUS", "只有进行中的比赛可以结束", 409)
     now = utcnow()
-    # Abandon every in-progress session attached to this competition, even if
-    # a legacy/broken participant link is missing.
+    # Abandon every in-progress session attached to this competition.
     db.session.execute(
         AnswerSession.__table__.update()
         .where(

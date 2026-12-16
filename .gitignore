@@ -16,8 +16,6 @@ htmlcov/
 
 # Flask
 instance/
-*.sqlite
-*.sqlite3
 *.db
 
 # Environment

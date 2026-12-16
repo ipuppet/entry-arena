@@ -35,24 +35,28 @@ DEMO_QUESTIONS = [
 
 def register_cli(app) -> None:
     @app.cli.command("create-admin")
-    @click.option("--username", required=True, help="登录名（3–32 位）")
-    @click.option("--password", default=None, help="密码；不传则交互输入")
-    @click.option("--nickname", default=None, help="昵称，默认同用户名")
-    @click.option("--branch", default="总行", help="支行，默认 总行")
+    @click.option("--username", required=True, help="Login name (3-32 characters)")
+    @click.option("--password", default=None, help="Password; prompted if omitted")
+    @click.option("--nickname", default=None, help="Display name (defaults to username)")
+    @click.option("--branch", default="总行", help="Branch name")
     def create_admin(username, password, nickname, branch):
         """Create an administrator account (no password is stored in code)."""
         username = (username or "").strip().lower()
         if not USERNAME_RE.fullmatch(username):
-            raise click.ClickException("用户名须为 3–32 位字母、数字、下划线、点或短横线")
+            raise click.ClickException(
+                "Username must be 3-32 characters: letters, digits, underscore, dot or hyphen"
+            )
         if db.session.scalar(select(User).where(User.username == username)):
-            raise click.ClickException(f"用户名 {username} 已存在")
+            raise click.ClickException(f"Username {username} already exists")
         if password is None:
-            password = click.prompt("管理员密码", hide_input=True, confirmation_prompt=True)
+            password = click.prompt("Admin password", hide_input=True, confirmation_prompt=True)
         if len(password) < app.config.get("PASSWORD_MIN_LENGTH", 8):
-            raise click.ClickException(f"密码长度至少 {app.config.get('PASSWORD_MIN_LENGTH', 8)} 位")
+            raise click.ClickException(
+                f"Password must be at least {app.config.get('PASSWORD_MIN_LENGTH', 8)} characters"
+            )
         try:
-            nickname = clean_text(nickname or username, "昵称", 1, 32)
-            branch = clean_text(branch, "支行", 1, 64)
+            nickname = clean_text(nickname or username, "nickname", 1, 32)
+            branch = clean_text(branch, "branch", 1, 64)
         except ApiError as err:
             raise click.ClickException(err.message)
         user = User(
@@ -61,11 +65,15 @@ def register_cli(app) -> None:
         user.set_password(password)
         db.session.add(user)
         db.session.commit()
-        click.echo(f"管理员已创建: {username} (uuid={user.uuid})")
+        click.echo(f"Admin created: {username} (uuid={user.uuid})")
 
     @app.cli.command("seed-demo")
     @click.option("--admin-username", default="admin", show_default=True)
-    @click.option("--admin-password", default=None, help="没有管理员时用于创建管理员；不传则交互输入")
+    @click.option(
+        "--admin-password",
+        default=None,
+        help="Used to create an admin when none exists; prompted if omitted",
+    )
     @click.option("--questions", type=int, default=len(DEMO_QUESTIONS), show_default=True)
     def seed_demo(admin_username, admin_password, questions):
         """Create a sample approved competition-set bank so a fresh install can be tried."""
@@ -74,12 +82,16 @@ def register_cli(app) -> None:
         )
         if admin is None:
             if admin_password is None:
-                admin_password = click.prompt("创建管理员密码", hide_input=True, confirmation_prompt=True)
+                admin_password = click.prompt(
+                    "Admin password", hide_input=True, confirmation_prompt=True
+                )
             if len(admin_password) < app.config.get("PASSWORD_MIN_LENGTH", 8):
-                raise click.ClickException("管理员密码太短")
+                raise click.ClickException("Admin password is too short")
             admin_username = (admin_username or "").strip().lower()
             if not USERNAME_RE.fullmatch(admin_username):
-                raise click.ClickException("用户名须为 3–32 位字母、数字、下划线、点或短横线")
+                raise click.ClickException(
+                    "Username must be 3-32 characters: letters, digits, underscore, dot or hyphen"
+                )
             admin = User(
                 username=admin_username,
                 nickname="管理员",
@@ -90,13 +102,13 @@ def register_cli(app) -> None:
             admin.set_password(admin_password)
             db.session.add(admin)
             db.session.flush()
-            click.echo(f"已创建管理员: {admin_username}")
+            click.echo(f"Admin created: {admin_username}")
 
         existing = db.session.scalar(
             select(QuestionBank).where(QuestionBank.name == "业务录入基础练习")
         )
         if existing:
-            click.echo("示例题库已存在，跳过")
+            click.echo("Sample bank already exists, skipping")
             return
 
         count = max(1, min(questions, 200))
@@ -124,7 +136,8 @@ def register_cli(app) -> None:
             )
         db.session.commit()
         click.echo(
-            f"示例题库已创建: uuid={bank.uuid}, 题目数={count}, 已设为比赛套题"
+            f"Sample bank created: uuid={bank.uuid}, questions={count}, "
+            "set as the competition set"
         )
 
     @app.cli.command("seed-demo-user")
@@ -133,12 +146,17 @@ def register_cli(app) -> None:
         """Create a regular demo account with a random printed password."""
         username = (username or "").strip().lower()
         if not USERNAME_RE.fullmatch(username):
-            raise click.ClickException("用户名须为 3–32 位字母、数字、下划线、点或短横线")
+            raise click.ClickException(
+                "Username must be 3-32 characters: letters, digits, underscore, dot or hyphen"
+            )
         if db.session.scalar(select(User).where(User.username == username)):
-            raise click.ClickException(f"用户名 {username} 已存在")
+            raise click.ClickException(f"Username {username} already exists")
         password = secrets.token_urlsafe(12)
         user = User(username=username, nickname="演示用户", branch="示例支行", role="user")
         user.set_password(password)
         db.session.add(user)
         db.session.commit()
-        click.echo(f"演示用户已创建: {username} / {password}（请登录后在页面右上角「修改密码」）")
+        click.echo(
+            f"Demo user created: {username} / {password} "
+            "(change the password after signing in via Profile)"
+        )

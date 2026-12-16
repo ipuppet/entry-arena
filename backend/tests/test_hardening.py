@@ -55,7 +55,7 @@ def test_password_change_invalidates_old_sessions_and_remember_cookie(app, make_
     assert _user_by_name(app, "alice").session_version == 1
 
 
-def test_legacy_unversioned_session_id_is_rejected(app, make_user):
+def test_unversioned_session_id_is_rejected(app, make_user):
     make_user("alice")
     user = _user_by_name(app, "alice")
     client = app.test_client()
@@ -107,12 +107,12 @@ def test_username_is_case_insensitive(app):
     assert login.get_json()["user"]["username"] == "alice"
 
 
-def test_trusted_proxy_hops_rewrites_remote_addr_only_when_configured(tmp_path):
+def test_trusted_proxy_hops_rewrites_remote_addr_only_when_configured(test_database_url):
     app = create_app(
         {
             "TESTING": True,
             "SECRET_KEY": "test-secret",
-            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'proxy.db'}",
+            "SQLALCHEMY_DATABASE_URI": test_database_url,
             "TRUSTED_PROXY_HOPS": 1,
         }
     )

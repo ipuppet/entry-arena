@@ -146,7 +146,7 @@
 规则：1–1000 道，允许重复，`seq` 按数组顺序从 1 重排。
 
 - `columns` 必填，必须为 1–12 个 `{key?, header}` 对象；表头去首尾空白后 1–20 字、不能含 Tab/换行、不区分大小写不可重复；已有列 key 原样回传以保持稳定，缺省/新列由服务端生成，给出的 key 必须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,31}$` 且唯一。
-- 每行 `values` 必须是长度等于列数的字符串数组，按位置对应列；每格去首尾空白后 1–120 字，不能含 Tab/换行，其它内容（数字、字母、中文、内部空格、前导零、标点）原样保留，不再限定身份证/账号/金额格式。
+- 每行 `values` 必须是长度等于列数的字符串数组，按位置对应列；每格去首尾空白后 1–120 字，不能含 Tab/换行，其它内容（数字、字母、中文、内部空格、前导零、标点）原样保留，不限定身份证/账号/金额格式。
 - `questions` 的每项必须是包含 `values` 数组的对象，不能直接传数组。
 - 响应 `{ "bank": { ..., "columns": [...], "questions": [{seq, values, ...}] } }`。
 
@@ -232,7 +232,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 - `seq` 为正整数，首次为 1；`prev_hash` 为上一个已确认分段的 `hash`（首次为空串）。新分段必须严格等于当前 `checkpoint_seq + 1` 且 `prev_hash` 等于当前 `checkpoint_hash`，否则 `409 CHECKPOINT_OUT_OF_ORDER`。
 - `snapshot.entries` 为已完成行（可省略尚未完成的行），每项 `seq` 必须在本次题目中且不重复；`inputs` 必须与所选列数等长（`400 VALIDATION_ERROR` / `INVALID_SEQ` / `DUPLICATE_SEQ`）；`elapsed_ms` 可空或 0–24h 整数，仅作展示。`draft` 为当前正在输入的行（`seq` 与等长 `inputs`）或 `null`。
-- 服务端按 `seq` 排序及固定字段顺序规范化快照，计算 SHA-256 链式摘要，并记录收到的服务端时间、字符数与已完成行数；分段账本不额外保存明文，但 session 会保留最新一份规范化快照（含当前草稿）用于限时比赛到点强制提交。若重复发送当前链头 `seq` 且规范化内容一致，返回原回执且不新增记录；同一 `seq` 内容不一致返回 `409 CHECKPOINT_CONFLICT`。已结束/失效或尚未开始计时的会话分别返回 `409 SESSION_FINISHED` / `TIMING_NOT_STARTED`；比赛已到 `deadline_at` 时返回 `409 COMPETITION_FINISHED`（宽限期只接受 `finish`，不再接受新的进度确认）。
+- 服务端按 `seq` 排序及固定字段顺序规范化快照，计算 SHA-256 链式摘要，并记录收到的服务端时间、字符数与已完成行数；分段账本不额外保存明文，但 session 会保留最新一份规范化快照（含当前草稿）用于限时比赛到点强制提交。若重复发送当前链头 `seq` 且规范化内容一致，返回原回执且不新增记录；同一 `seq` 内容不一致返回 `409 CHECKPOINT_CONFLICT`。已结束/失效或尚未开始计时的会话分别返回 `409 SESSION_FINISHED` / `TIMING_NOT_STARTED`；比赛已到 `deadline_at` 时返回 `409 COMPETITION_FINISHED`（宽限期只接受 `finish`，拒绝新的进度确认）。
 - 成功返回 `200 { "ack": { "seq", "hash", "received_at", "char_count", "row_count", "server_elapsed_ms" } }`。幂等重试保持 `seq/hash/received_at/char_count/row_count` 不变，`server_elapsed_ms` 为本次响应对应的当前服务器用时。
 
 ### POST `/api/practice/sessions/{uuid}/finish`
@@ -262,10 +262,10 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 - `seq` 不能重复（`400 DUPLICATE_SEQ`）、必须在本次题目中（`400 INVALID_SEQ`）。
 - 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配（留空）处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格判错；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记对错，`fields_in_scope` 标记该格是否在计分范围内；不存在整行 `is_correct`，也不存在逐格得分。正确率按单元格计算，得分是整次作答的综合分（见下）。
 - `elapsed_ms` 可空或 0–24h 整数，仅作展示，超过服务端测得总用时会被截断。
-- `completed_elapsed_ms` 与 `duration_ms` 已从协议移除；请求携带任一字段返回 `400 LEGACY_TIMING_FIELD`（已成功结束会话的幂等重试除外）。
+- 客户端上报的用时字段不参与计时；正式用时始终以服务端收包为准。
 - 计时：`timing_started_at` 为首次 `shown` 的服务端收包时间；`duration_ms = max(0, now - timing_started_at)`，其中 `now` 是服务端接受首次 `finish` 的收包时间。客户端时钟与上报用时都不参与正式计时；分段 `server_elapsed_ms` 可用于前端显示校准。
 - `checkpoint` 是终结确认分段，必须推进当前链（`seq = checkpoint_seq + 1`、`prev_hash = checkpoint_hash`），`draft` 必须为 `null`，且 `entries` 的行集合与每行 `inputs` 必须与 `answers` 完全一致（服务端强制提交时则使用 session 上最新快照的已完成行及当前草稿，自动追加终结分段并置 `auto_submitted=true`）；序号/前置哈希不符返回 `409 CHECKPOINT_OUT_OF_ORDER`，草稿非空返回 `400 VALIDATION_ERROR`，内容不一致返回 `409 CHECKPOINT_MISMATCH`。校验通过后答案与终结分段在同一事务提交，任一失败不改变答案或链头。
-- 计分（综合评分，满分 100）：`score = raw_score = round(100 × speed_factor × accuracy_factor, 1)`（`backend/app/services/scoring.py`）。**不再按题计分、不再逐格加减分**：`fields_correct` 只保留对错，响应不再包含 `field_points` / `earned_points`。
+- 计分（综合评分，满分 100）：`score = raw_score = round(100 × speed_factor × accuracy_factor, 1)`（`backend/app/services/scoring.py`）。**不按题计分，也不设逐格加减分**：`fields_correct` 只保留对错，响应不包含 `field_points` / `earned_points`。
 - **准确率与准确系数**：`counted_cells` 为最后一个非空白输入所在格之前的计分格数（含错误/留空格，UI 显示为「计分项」）；`correct_cells` 为其中正确格数，`wrong_cells = counted_cells - correct_cells`，`accuracy = round(correct_cells / counted_cells, 4)`（没有计分格时为 0）。`accuracy_factor` 按正确率分档线性插值：≤0.50 → 0，0.60 → 0.06，0.70 → 0.22，0.80 → 0.45，0.90 → 0.70，0.95 → 0.85，0.98 → 0.95，1.00 → 1.00。未提交整行按空白参与范围计算，但在没有后续输入时整行都属于未完成（`fields_in_scope=false`），不计入正确率。
 - **速度与速度系数**：`speed_cpm = round(total_chars × 60000 / duration_ms)`，`total_chars` 是所选列输入去掉所有空白后的 Unicode 字符数，每格最多计目标非空白字符数（`min(输入字符数, 目标字符数)`）。`weighted_units` 是各格输入按字符难度加权的单位之和（数字与标点 6、小写字母 7、大写字母与符号 9、汉字等其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位；`weighted_speed_cpm = round(weighted_units × 60000 / duration_ms, 1)`；`speed_factor = round(1 − e^(−weighted_speed_cpm/800), 4)`。`duration_ms<=0` 时两种速度均为 0、`speed_factor=0`。
 
@@ -405,7 +405,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/competitions/{uuid}/finish`
 
-仅创建者；仅 `running → finished`。手动结束是主持人的主动终止：结束所有 `in_progress` 参赛者的 session（状态置 `abandoned`，其 participant 也置 `abandoned`），之后不可再开始/提交。限时比赛到点由服务端调度器/请求路径自动结束时则不走“放弃”语义：按各 session 最新快照强制提交并计分（`auto_submitted=true`），比赛 `finished_at` 记为 `deadline_at`。比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交由同一进程内可重入锁串行化，并在锁内刷新数据库状态；对象已被并发删除时返回 404。部署固定为单 worker，不支持多 worker 并发写同一数据库。
+仅创建者；仅 `running → finished`。手动结束是主持人的主动终止：结束所有 `in_progress` 参赛者的 session（状态置 `abandoned`，其 participant 也置 `abandoned`），之后不可再开始/提交。限时比赛到点由服务端调度器/请求路径自动结束时则不走“放弃”语义：按各 session 最新快照强制提交并计分（`auto_submitted=true`），比赛 `finished_at` 记为 `deadline_at`。比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交由同一进程内可重入锁串行化，并在锁内刷新数据库状态；对象已被并发删除时返回 404。部署固定为单 worker（线程锁与 WebSocket 广播仍在进程内），不支持多 worker 并发写同一数据库。
 
 ### POST `/api/competitions/{uuid}/sessions`
 
@@ -482,16 +482,16 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ## 6. 实现说明
 
-比赛详情的实时更新通过 `WS /api/competitions/{uuid}/ws`（Flask-Sock）推送，不再轮询。判分逻辑集中在纯函数 `backend/app/services/scoring.py`，比赛服务在 `backend/app/services/competition_service.py`。
+比赛详情的实时更新通过 `WS /api/competitions/{uuid}/ws`（Flask-Sock）推送，不轮询。判分逻辑集中在纯函数 `backend/app/services/scoring.py`，比赛服务在 `backend/app/services/competition_service.py`。
 
 安全实现补充：
 
 - 登录、注册、邀请码使用进程内滑动窗口限流器（`backend/app/rate_limit.py`）；WebSocket 通知也在进程内广播。`scripts/start.sh` 使用 Gunicorn **1 个 gthread worker + 多线程**（`THREADS`，默认 64）以共享这些内存状态，每个打开的 WebSocket 占用一个线程；多 worker/多实例部署需换成共享存储与消息总线（如 Redis）。
-- CORS：仅对 `/api` 响应且 Origin 同源或在 `FRONTEND_ORIGINS` 中时返回精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`；预检允许 `Content-Type`、`Accept`，`Vary: Origin`，错误响应同样携带 CORS 头。Flask 不再注册 SPA/静态资源路由（`/`、`/banks`、`/static/...` 均为 404）。
+- CORS：仅对 `/api` 响应且 Origin 同源或在 `FRONTEND_ORIGINS` 中时返回精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`；预检允许 `Content-Type`、`Accept`，`Vary: Origin`，错误响应同样携带 CORS 头。Flask 只提供 `/api` 与比赛 WebSocket，不带 SPA/静态资源路由（`/`、`/banks`、`/static/...` 均为 404）。
 - 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用可重入锁，并在锁内刷新数据库状态，关闭并发状态转换与删除竞态窗口；普通练习创建/完成/取消用练习锁（锁顺序：比赛→练习），题库写操作用题库锁，管理员用户/最后管理员校验用管理员用户锁，配额检查与创建在同一把锁内；这些锁均为单进程线程锁，部署固定单 worker。
 - 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 按 `user_id` 撤回 WebSocket，快照复核版本；WS 每用户最多 4 个、全局最多 32 个（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限关闭码 4429。
 - 反向代理：`TRUSTED_PROXY_HOPS` 默认 0（不信任 `X-Forwarded-*`）；仅在可信 Nginx 等代理后用该变量设置层数，Werkzeug `ProxyFix` 会重写请求的 remote_addr/scheme/host，使限流与审计使用真实客户端 IP。限流器的预留/释放是原子操作并定期清理过期键。用户名统一转小写（大小写不敏感）。Origin 校验比较完整 `scheme://host[:port]` 而不是只比较 netloc。
-- 限时比赛：`countdown_seconds` 从 `started_at` 起算；后台守护线程默认每 1 秒检查到点比赛（`COMPETITION_SCHEDULER_INTERVAL_SECONDS`），宽限期默认 2 秒（`COMPETITION_DEADLINE_GRACE_SECONDS`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，`finished_at` 记为 `deadline_at`，并广播 WebSocket 快照。宽限期外已到点的比赛不再接受 shown/checkpoints，finish 先触发强制提交再幂等返回已提交结果。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
+- 限时比赛：`countdown_seconds` 从 `started_at` 起算；后台守护线程默认每 1 秒检查到点比赛（`COMPETITION_SCHEDULER_INTERVAL_SECONDS`），宽限期默认 2 秒（`COMPETITION_DEADLINE_GRACE_SECONDS`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，`finished_at` 记为 `deadline_at`，并广播 WebSocket 快照。宽限期外已到点的比赛拒绝 shown/checkpoints，finish 先触发强制提交再幂等返回已提交结果。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
 - `duration_ms` 以首次 `shown` 的服务端收包时间为起点、首次被接受的 `finish` 服务端收包时间为终点（限时比赛到达截止时间时封顶）；分段确认使用链式摘要和服务端收包时间线；提交输入不限长度，错误/超长格按严格相等判错，速度字符/权重每格最多按目标值封顶；比赛与练习正确率统一使用计分格数（正确+错误/留空）作分母。
 - 普通练习未完成会话可通过取消接口删除，取消不计入历史与统计；比赛答题不能取消，但可退出后继续。
 - 每个用户最多 10 个未完成练习（超时普通练习自动置为 `abandoned` 释放额度）、最多 5000 条练习记录（`MAX_ACTIVE_SESSIONS` / `MAX_SESSIONS_PER_USER` / `STALE_SESSION_HOURS` 可配置）。

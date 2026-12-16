@@ -1,13 +1,62 @@
 name: entry-arena
 
 services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    # 官方 postgres 镜像需要 POSTGRES_USER/PASSWORD/DB 做首次初始化；
+    # 这里在容器启动前从统一的 DATABASE_URL 解析并导出，避免用户维护两套配置。
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        url="$${DATABASE_URL:-postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena}"
+        case "$${url}" in
+          postgresql+psycopg://*) ;;
+          *) echo "DATABASE_URL must start with postgresql+psycopg://" >&2; exit 1 ;;
+        esac
+        rest="$${url#*://}"
+        userinfo="$${rest%%@*}"
+        hostpart="$${rest#*@}"
+        user="$${userinfo%%:*}"
+        password="$${userinfo#*:}"
+        db_part="$${hostpart%%\?*}"
+        db="$${db_part##*/}"
+        if [ -z "$${user}" ] || [ -z "$${password}" ] || [ -z "$${db}" ]; then
+          echo "Invalid DATABASE_URL: expected postgresql+psycopg://user:password@host:port/database" >&2
+          exit 1
+        fi
+        export POSTGRES_USER="$${user}"
+        export POSTGRES_PASSWORD="$${password}"
+        export POSTGRES_DB="$${db}"
+        exec docker-entrypoint.sh postgres
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # 仅绑定宿主机回环地址，方便本地排障；
+    # 不需要宿主机访问时可删除 ports 段。
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -q
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   backend:
     build:
       context: ./backend
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       FLASK_APP: wsgi
-      DATABASE_URL: sqlite:////data/entry-arena.db
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena}
       SECRET_KEY: ${SECRET_KEY:-}
       TRUSTED_PROXY_HOPS: "1"
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-}
@@ -60,5 +109,7 @@ services:
       retries: 5
 
 volumes:
+  postgres_data:
+    name: entry-arena-postgres-data
   backend_data:
     name: entry-arena-backend-data

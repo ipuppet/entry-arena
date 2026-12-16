@@ -12,21 +12,29 @@ PORT="${PORT:-8000}"
 
 cd "$BACKEND"
 if ! command -v uv >/dev/null 2>&1; then
-  echo "未找到 uv，请先安装：https://docs.astral.sh/uv/getting-started/installation/" >&2
+  echo "uv not found: install it first: https://docs.astral.sh/uv/getting-started/installation/" >&2
   exit 1
 fi
 
-echo "==> 同步后端依赖 (uv)"
+# PostgreSQL 是唯一支持的数据库：从环境变量或 backend/.env 读取 DATABASE_URL。
+if [ -z "${DATABASE_URL:-}" ] && [ ! -f "$BACKEND/.env" ]; then
+  echo "Database not configured: set DATABASE_URL=postgresql+psycopg://... or create backend/.env" >&2
+  exit 1
+fi
+
+echo "==> Syncing backend dependencies (uv)"
 uv sync --locked --no-dev
 
 export FLASK_APP=wsgi
-echo "==> 应用数据库迁移"
+echo "==> Applying database migrations (PostgreSQL)"
 uv run --locked --no-dev flask db upgrade
 
-echo "==> 启动后端 API: http://${HOST}:${PORT}"
+echo "==> Starting backend API: http://${HOST}:${PORT}"
 echo "    WebSocket: ws://${HOST}:${PORT}/api/competitions/<uuid>/ws"
 # A single worker keeps the in-process WebSocket fan-out and rate limiter
 # coherent.  Threads are required because each open WebSocket holds one.
+# The database is PostgreSQL now, but the single-process hub/lock/limiter
+# still means multi-worker deployments need Redis (or similar) first.
 exec uv run --locked --no-dev gunicorn \
   --worker-class gthread \
   --workers 1 \

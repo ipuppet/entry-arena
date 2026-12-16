@@ -9,7 +9,7 @@ from flask_login import current_user
 from werkzeug.exceptions import HTTPException, InternalServerError
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from app.config import Config, validate_secret
+from app.config import Config, validate_database_url, validate_secret
 from app.extensions import db, login_manager, migrate, sock
 from app.realtime import CompetitionHub
 from app.utils import ApiError
@@ -29,6 +29,9 @@ def create_app(config_object=None) -> Flask:
         else:
             app.config.from_object(config_object)
     validate_secret(app.config.get("SECRET_KEY"), testing=bool(app.config.get("TESTING")))
+    app.config["SQLALCHEMY_DATABASE_URI"] = validate_database_url(
+        app.config.get("SQLALCHEMY_DATABASE_URI")
+    )
     Config.init_app(app)
 
     app.json.ensure_ascii = False

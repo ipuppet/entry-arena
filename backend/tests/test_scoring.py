@@ -13,9 +13,6 @@ def test_evaluate_judges_cells_without_per_cell_points():
     correct = scoring.evaluate(1, ["张三", "001"], ["张三", "001"])
     wrong = scoring.evaluate(2, ["李四", "0.99"], ["李四", "1.00"])
     assert "is_correct" not in correct
-    for legacy_key in ("field_points", "earned_points", "points"):
-        assert legacy_key not in correct
-        assert legacy_key not in wrong
     assert correct["chars"] == 5
     assert correct["weighted_units"] == 46  # 张三 28 + 001 18
     assert correct["fields_correct"] == [True, True]

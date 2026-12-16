@@ -513,16 +513,6 @@ def _finish_session_locked(
     participant = _require_active_competition_participant(session, allow_deadline=True)
     if session.timing_started_at is None:
         raise ApiError("TIMING_NOT_STARTED", "题目尚未确认显示，计时还未开始", 409)
-    # Client-reported elapsed time is no longer part of the scoring protocol.
-    # Reject the removed field explicitly so an old client cannot believe it
-    # still controls duration.
-    if "completed_elapsed_ms" in data or "duration_ms" in data:
-        raise ApiError(
-            "LEGACY_TIMING_FIELD",
-            "不再接受客户端用时；请使用服务器计时与分段确认协议",
-            400,
-        )
-
     raw_answers = data.get("answers")
     if not isinstance(raw_answers, list):
         raise ApiError("VALIDATION_ERROR", "answers 必须是数组", 400)

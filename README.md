@@ -1,6 +1,6 @@
 # 录入竞技场（entry-arena）
 
-业务录入练习与竞赛系统：Flask 后端 + Vue 3 前端 + SQLite，前后端独立部署。支持自定义列题库、管理员审核、按列练习、练习历史、比赛模式（WebSocket 实时排行榜）与个人统计。
+业务录入练习与竞赛系统：Flask 后端 + Vue 3 前端 + PostgreSQL，前后端独立部署。支持自定义列题库、管理员审核、按列练习、练习历史、比赛模式（WebSocket 实时排行榜）与个人统计。
 
 详细接口见 [docs/api.md](./docs/api.md)，关键实现说明见 [docs/decisions.md](./docs/decisions.md)。
 
@@ -10,12 +10,12 @@
 - **题库**：题库页展示所有公开题库和当前用户创建的题库；任何用户可创建题库（默认私有），自定义 1–12 列表头与每列内容，题库至少 1 道题；保存后无需审核即可由创建者本人练习，未审核题库仅创建者本人可练习；草稿或已驳回时可编辑；公开题库或设为比赛套题需单独提交审核，可见性可由创建者切换；提交审核、撤回、删除（历史保留）。新建题库时列编辑区为空，由创建者自行添加表头。
 - **审核**：管理员审核待处理题库，可通过或填写原因驳回；可将已通过且公开的题库指定为比赛套题。关键管理操作记入管理日志（管理页面「日志」可查）。
 - **练习**：从已通过题库开始，开始前勾选本次使用的列（默认全选、至少 1 列）；按顺序逐列、逐行录入，每个单元格独立判对（严格相等，保留前导零、内部空格与大小写）。普通练习一次使用同一题库。题目显示后前端发送 `shown` 确认，服务端以首次收到 `shown` 的时刻起算；答题中自动提交带前后哈希链的分段确认（含已完成行与当前草稿），服务端返回收包回执与当前服务器用时供前端校准显示；服务端在 session 上保留最新的规范化进度快照（含当前草稿），供限时比赛到点强制提交。最后一格提交时自动结束并提交终结分段，正式用时为服务端从首次 `shown` 到首次收到 `finish` 的收包时长；客户端上报的用时字段不被接受，答案与已确认进度由终结分段原子写入。提交失败时可幂等重试，中途退出保留进度并可继续；取消练习会删除本次未完成会话，不保存任何记录。
-- **历史与统计**：保存本次所选列、目标值和输入内容快照；每个单元格独立判定对错（严格相等），不再逐题/逐格加减分，而是整次作答按速度与正确率综合评分（满分 100）：`score = 100 × speed_factor × accuracy_factor`。速度系数取加权录入速度（数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7 加权单位，空白不计）的饱和曲线 `1 − e^(−加权速度/800)`；准确系数由正确率（正确项 ÷ 计分项）分档折算（≤50% 为 0，60%→0.06，70%→0.22，80%→0.45，90%→0.70，95%→0.85，98%→0.95，100%→1.00，中间线性插值）。计分项到最后一个非空输入所在项为止，之后的未完成格不计入正确率；超长输入按每格目标字符数/权重封顶，不能刷速度。`speed_cpm` 仍为未加权的非空白字符/分钟。首页最近练习会优先显示进行中的会话，可直接继续。
-- **比赛**：创建者选择管理员指定的套题及比赛使用列（默认全选），设置公开或私有、最低录入速度和最低正确率，以及错误单元格提示策略、退回修改策略（均为跟随参赛者个人偏好、强制允许或强制不允许，后两者覆盖个人设置）；低于任一阈值本次得分为 0，并保留原始分。公开比赛显示在列表中可直接加入，无需邀请码；私有比赛不显示在未参加者的列表中（已参加的仍可见），需凭邀请码加入。流程为发布 → 加入 → 开始 → 每人一次答题 → 结束并查看排行榜。比赛答题使用同一套 `shown` 服务端收包计时、分段确认与终结提交协议；中途可退出后继续，但不能取消。比赛与普通练习使用同一套综合评分与正确率算法（`score = 100 × speed_factor × accuracy_factor`，不再逐项加减分；最后一个非空输入之后未完成项不计入正确率）。创建/编辑时可设置比赛级倒计时（分钟，0 表示不限时，最长 24 小时），从创建者点击「开始比赛」时起算，开始后锁定。倒计时归零（默认 2 秒宽限后）由服务端后台调度强制提交所有进行中的答题并结束比赛：成绩按服务器已确认的最新进度（含最后一次分段确认中的草稿）计分，正式用时封顶为从 `timing_started_at` 到 `deadline_at` 的时长；在宽限期内到达的正常提交仍按最终答案计分，用时同样封顶。前端答题页显示剩余时间，归零时也会自动发起提交并显示“系统自动强制提交”的结果提示。比赛详情、报名和结束后的排行榜通过 WebSocket 实时刷新。
+- **历史与统计**：保存本次所选列、目标值和输入内容快照；每个单元格独立判定对错（严格相等），不设逐题/逐格加减分，整次作答按速度与正确率综合评分（满分 100）：`score = 100 × speed_factor × accuracy_factor`。速度系数取加权录入速度（数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7 加权单位，空白不计）的饱和曲线 `1 − e^(−加权速度/800)`；准确系数由正确率（正确项 ÷ 计分项）分档折算（≤50% 为 0，60%→0.06，70%→0.22，80%→0.45，90%→0.70，95%→0.85，98%→0.95，100%→1.00，中间线性插值）。计分项到最后一个非空输入所在项为止，之后的未完成格不计入正确率；超长输入按每格目标字符数/权重封顶，不能刷速度。`speed_cpm` 仍为未加权的非空白字符/分钟。首页最近练习会优先显示进行中的会话，可直接继续。
+- **比赛**：创建者选择管理员指定的套题及比赛使用列（默认全选），设置公开或私有、最低录入速度和最低正确率，以及错误单元格提示策略、退回修改策略（均为跟随参赛者个人偏好、强制允许或强制不允许，后两者覆盖个人设置）；低于任一阈值本次得分为 0，并保留原始分。公开比赛显示在列表中可直接加入，无需邀请码；私有比赛不显示在未参加者的列表中（已参加的仍可见），需凭邀请码加入。流程为发布 → 加入 → 开始 → 每人一次答题 → 结束并查看排行榜。比赛答题使用同一套 `shown` 服务端收包计时、分段确认与终结提交协议；中途可退出后继续，但不能取消。比赛与普通练习使用同一套综合评分与正确率算法（`score = 100 × speed_factor × accuracy_factor`，不设逐项加减分；最后一个非空输入之后未完成项不计入正确率）。创建/编辑时可设置比赛级倒计时（分钟，0 表示不限时，最长 24 小时），从创建者点击「开始比赛」时起算，开始后锁定。倒计时归零（默认 2 秒宽限后）由服务端后台调度强制提交所有进行中的答题并结束比赛：成绩按服务器已确认的最新进度（含最后一次分段确认中的草稿）计分，正式用时封顶为从 `timing_started_at` 到 `deadline_at` 的时长；在宽限期内到达的正常提交仍按最终答案计分，用时同样封顶。前端答题页显示剩余时间，归零时也会自动发起提交并显示“系统自动强制提交”的结果提示。比赛详情、报名和结束后的排行榜通过 WebSocket 实时刷新。
 
 ## 技术栈
 
-- 后端：Python、Flask、Flask-SQLAlchemy、Flask-Migrate、Flask-Login、SQLite（WAL）、Flask-Sock、Gunicorn（gthread）
+- 后端：Python、Flask、Flask-SQLAlchemy、Flask-Migrate、Flask-Login、PostgreSQL（psycopg 3）、Flask-Sock、Gunicorn（gthread）
 - 前端：Vue 3、Vite、Vue Router、Pinia、Axios
 - Python 依赖管理：uv（`pyproject.toml` + `uv.lock`）
 - 测试：pytest
@@ -23,7 +23,7 @@
 ```txt
 backend/
   app/                 Flask API 应用（models / services / api / cli / realtime），不托管前端
-  migrations/          Alembic 迁移（0001_initial 基线；0002_score_scale_and_revision 调整分数比例并新增退回修改设置；0003_competition_visibility 新增比赛公开/私有；0004_profile_and_private_defaults 题库默认私有、退回修改默认开启；0005_composite_score 新增综合评分字段：加权速度、速度系数、准确系数，并按作答快照自动回算既有完赛成绩；0006_server_timing_checkpoints 新增服务端计时与分段确认；0007_competition_countdown 新增比赛倒计时、服务器进度快照与自动提交标记；0008_query_optimization_indexes 新增练习用户/状态与答案题目索引）
+  migrations/          Alembic 迁移（0001_initial 为 PostgreSQL 唯一起点基线，由当前模型生成）
   tests/               精简的后端测试
   wsgi.py              应用入口（加载 backend/.env）
   pyproject.toml       Python 项目配置（运行时依赖 + dev 依赖）
@@ -38,7 +38,7 @@ scripts/
   build.sh             构建独立前端到 frontend/dist
   dev.sh               开发模式：Flask(:5000) + Vite(:5173，代理 /api 与 WebSocket)
   start.sh             后端生产模式：迁移 + Gunicorn(:8000，默认仅本机 127.0.0.1)
-compose.yml            Docker Compose 一键部署（前端默认 http://localhost:8080）
+compose.yml            Docker Compose 一键部署（PostgreSQL + 后端 + 前端，前端默认 http://localhost:8080）
 .env.example           Compose 配置示例（复制为根目录 .env 使用）
 backend/Dockerfile     后端镜像：迁移、初始化管理员、Gunicorn
 frontend/Dockerfile    前端多阶段构建 + Nginx 同源代理
@@ -58,25 +58,27 @@ docker compose up -d --build
 ```
 
 - 默认前端端口为 **8080**（只将前端端口映射到宿主机），不占用 80；修改根目录 `.env` 的 `FRONTEND_PORT` 即可换端口。默认监听 `0.0.0.0`，只允许本机访问可设 `FRONTEND_BIND=127.0.0.1`。后端 8000 只在 Compose 内部网络暴露。
-- 首次启动会自动执行数据库迁移，并在数据卷中生成、持久化 `SECRET_KEY`。若数据库中没有管理员，会按 `ADMIN_USERNAME`（默认 `admin`）创建管理员：在首次启动前于根目录 `.env` 设置 `ADMIN_PASSWORD` 即可使用指定初始密码；未设置时会随机生成并打印到后端容器日志：
+- Compose 会同时启动 PostgreSQL 17 服务（数据卷 `entry-arena-postgres-data`）；首次启动会自动执行数据库迁移，并在数据卷中生成、持久化 `SECRET_KEY`。若数据库中没有管理员，会按 `ADMIN_USERNAME`（默认 `admin`）创建管理员：在首次启动前于根目录 `.env` 设置 `ADMIN_PASSWORD` 即可使用指定初始密码；未设置时会随机生成并打印到后端容器日志：
 
   ```bash
-  docker compose logs backend | grep "管理员初始密码"
+  docker compose logs backend | grep "Generated administrator initial password"
   ```
 
   管理员创建后，再修改 `ADMIN_PASSWORD` 不会重置已有账号密码；请登录后在「个人中心」的「修改密码」中修改初始密码。
 - 需要内置示例题库时，在首次启动前设置 `SEED_DEMO=true`（默认关闭）。
-- SQLite 数据库、自动生成的密钥都保存在命名数据卷 `entry-arena-backend-data` 的 `/data` 中。`docker compose down` 不会删除数据；`docker compose down -v` 会清空全部数据。
+- 全部业务数据保存在 PostgreSQL 数据卷 `entry-arena-postgres-data`；自动生成的 `SECRET_KEY` 保存在 `entry-arena-backend-data` 卷的 `/data`。`docker compose down` 不会删除数据；`docker compose down -v` 会清空全部数据（含数据库）。PostgreSQL 默认只映射到宿主机 `127.0.0.1:${POSTGRES_PORT:-5432}`，可通过 `.env` 修改；默认密码仅用于内网，生产环境务必在首次启动前修改根目录 `.env` 中 `DATABASE_URL` 的密码（Compose 的 postgres 容器会从 URL 解析并初始化库名、用户、密码；密码请只使用字母、数字、短横线等 URL 安全字符，避免 `@ : / # % ? & $` 和空格）。
 - 前端 Nginx 提供 SPA 静态文件与 history 路由回退，并将 `/api/`（含 WebSocket `Upgrade`）同源代理到后端的 `backend:8000`，因此浏览器无需配置跨域来源。Compose 已设置 `TRUSTED_PROXY_HOPS=1`。
 - 更新代码：`docker compose up -d --build`；查看状态/日志：`docker compose ps`、`docker compose logs -f backend`。
 - Compose 自身提供 HTTP。对公网部署时建议在外层再放 HTTPS 反向代理，并设置 `SESSION_COOKIE_SECURE=true`、`FRONTEND_ORIGINS=https://你的域名`。
 
 ### 2. 后端准备
 
+需要可用的 PostgreSQL（14+）数据库；`DATABASE_URL` 必填，格式为 `postgresql+psycopg://...`。
+
 ```bash
 cd backend
 uv sync --locked
-cp .env.example .env
+cp .env.example .env          # 修改其中的 DATABASE_URL（或直接 export）
 python3 -c 'import secrets; print(secrets.token_hex(32))'   # 将输出写入 .env 的 SECRET_KEY
 FLASK_APP=wsgi uv run flask db upgrade
 FLASK_APP=wsgi uv run flask create-admin --username admin --password '<强密码>'
@@ -98,7 +100,7 @@ uv 会根据 `pyproject.toml` 创建/复用 `backend/.venv`，并按 `uv.lock` �
 ### 4. 生产模式（手动前后端独立部署）
 
 ```bash
-# 后端：只提供 /api 与比赛 WebSocket，不再托管前端静态文件
+# 后端：只提供 /api 与比赛 WebSocket
 FRONTEND_ORIGINS=https://trainer.example.com ./scripts/start.sh
 # 默认 127.0.0.1:8000；如需让局域网访问，显式设置 HOST=0.0.0.0
 
@@ -121,8 +123,10 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `SECRET_KEY` | 无默认值（启动校验） | 必须配置至少 32 位高随机性字符串；缺失或占位值启动即失败，轮换后旧会话全部失效 |
-| `DATABASE_URL` | `sqlite:///backend/instance/entry-arena.db` | SQLAlchemy 连接串 |
+| `DATABASE_URL` | 手动部署必填；Compose 默认 `postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena` | PostgreSQL 连接串，必须以 `postgresql+psycopg://` 开头，如 `postgresql+psycopg://entry_arena:密码@127.0.0.1:5432/entry_arena`。Compose 与手动部署统一使用该变量（Compose 中主机名为 `postgres`） |
 | `FLASK_DEBUG` | `0` | 开发调试开关，生产保持 `0` |
+| `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `10` / `20` | SQLAlchemy 连接池常驻/溢出连接数（按并发量调整） |
+| `DB_POOL_RECYCLE_SECONDS` | `1800` | 连接回收时间（秒） |
 | `SESSION_COOKIE_SECURE` | `false` | HTTPS 下设为 `true` |
 | `SESSION_COOKIE_SAMESITE` | `Lax` | 跨站独立前端部署设为 `None`（需 HTTPS 与 Secure） |
 | `REMEMBER_COOKIE_SAMESITE` | 跟随 `SESSION_COOKIE_SAMESITE` | 「记住我」Cookie 的 SameSite |
@@ -138,6 +142,8 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
+| `DATABASE_URL` | `postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena` | 数据库连接串，同时也是 postgres 容器首次初始化的来源（自动解析出库名、用户、密码）；主机名保持 `postgres`，密码只使用字母、数字、短横线等 URL 安全字符（避免 `@ : / # % ? &` 和空格） |
+| `POSTGRES_PORT` | `5432` | PostgreSQL 映射到宿主机 `127.0.0.1` 的端口（仅本地排障，可选） |
 | `FRONTEND_PORT` | `8080` | 浏览器访问端口，映射到前端容器 Nginx 的 80 |
 | `FRONTEND_BIND` | `0.0.0.0` | 宿主机监听地址；仅本机可设为 `127.0.0.1` |
 | `ADMIN_USERNAME` | `admin` | 首次创建管理员时使用的用户名 |
@@ -149,25 +155,31 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 | `SESSION_COOKIE_SECURE` | `false` | 外层使用 HTTPS 时设为 `true` |
 | `FRONTEND_ORIGINS` | 空 | 默认同源无需设置；外层终止 HTTPS 时设为 `https://你的域名` |
 
+Compose 与手动部署使用同一种 `DATABASE_URL` 格式：Compose 在项目根目录 `.env` 配置（主机名 `postgres`），手动部署在 `backend/.env` 或 Shell 配置（主机名 `127.0.0.1` 或实际数据库地址）；只需维护 `DATABASE_URL`，无需单独设置 `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`。Compose 的 postgres 容器启动时会从 `DATABASE_URL` 解析出这些信息用于首次初始化。
+
 ## CLI 命令（在 `backend/` 下，通过 uv 运行）
 
 | 命令 | 说明 |
 | --- | --- |
-| `FLASK_APP=wsgi uv run flask db upgrade` | 应用数据库迁移 |
+| `FLASK_APP=wsgi uv run flask db upgrade` | 应用数据库迁移（PostgreSQL，基线 `0001_initial`） |
 | `FLASK_APP=wsgi uv run flask create-admin --username admin --password '...' [--nickname ...] [--branch ...]` | 创建管理员（密码缺省时交互输入） |
 | `FLASK_APP=wsgi uv run flask seed-demo --admin-password '...' [--admin-username admin] [--questions 10]` | 创建/补全三列示例题库与管理员（幂等） |
 | `FLASK_APP=wsgi uv run flask seed-demo-user` | 创建随机密码的演示普通用户并打印凭据 |
 
 ## 测试
 
+后端测试使用 PostgreSQL，需指向一个专用测试库（每个用例会 drop/create 全部表），例如：
+
 ```bash
 cd backend
-uv run pytest -q      # 58 passed
+TEST_DATABASE_URL=postgresql+psycopg://entry_arena:密码@127.0.0.1:5432/entry_arena_test uv run pytest -q
 
 cd ../frontend
 npm run lint          # ESLint 9 + eslint-plugin-vue：模板未定义绑定等检查
 npm run build
 ```
+
+Compose 中的 PostgreSQL 默认只创建 `DATABASE_URL` 路径指定的库（默认 `entry_arena`）；跑测试前需先创建 `entry_arena_test`（如 `docker compose exec postgres createdb -U entry_arena entry_arena_test`，用户名按 `DATABASE_URL` 中的用户名调整）。
 
 测试覆盖认证与限流、密码修改/重置及会话版本吊销、用户名大小写规范化、管理员审计日志与搜索、题库审核与按列练习、历史快照、退出后继续/练习取消/最近记录、任意与超长输入的安全判定、错误提示偏好与比赛覆盖、比赛邀请码/阈值/排行榜、服务端计时、限时比赛倒计时/宽限提交/到点强制提交、配额与竞态回归、计分纯函数及 CLI 初始化；另覆盖蓝图前缀、无 SPA 托管、CORS 凭证预检、Origin 方案校验、可信代理转发头、WebSocket 连接上限/吊销与真实 WebSocket 推送/鉴权。
 
@@ -175,11 +187,11 @@ npm run build
 
 - 题库状态：`draft → pending → approved`；`pending → rejected → pending`；`pending/approved → draft`；仅 `draft`/`rejected` 可编辑。
 - 题目：`columns` 是有序的 `[{key, header}]`，每道题的 `values` 与列位置对齐；字符串严格相等，保留前导零、空格、大小写。
-- 计时：会话创建本身不计时；首次 `shown` 回执记录服务端收包时间 `timing_started_at`，首次被接受的 `finish` 以服务端收包时间减该起点作为正式 `duration_ms`（网络与服务端处理时间计入收包时长，前端本地倒计时仅用于展示）。分段确认与终结确认按 `seq`/`prev_hash`/内容摘要串联，服务端保存收包时间线、哈希、字符数与行数；分段账本本身不保存明文，但 session 会保留最新一份规范化进度快照（含当前草稿）用于倒计时强制提交；客户端上报的 `completed_elapsed_ms` / `duration_ms` 会被拒绝（`400 LEGACY_TIMING_FIELD`）。被接受的 `finish` 可幂等重试，不再重新计分或追加重叠分段。
-- 计分：按单元格独立判定对错（严格相等，不设整行对错），但**不再有逐格/逐题加减分**，整次作答只得到一个 0–100 的综合分：`score = 100 × speed_factor × accuracy_factor`（不会为负，见 `backend/app/services/scoring.py`）。`speed_factor = 1 − e^(−weighted_speed_cpm/800)`：`weighted_speed_cpm = weighted_units × 60000 / duration_ms`，`weighted_units` 是各格输入按字符难度加权后的和（数字与常见标点为 6、小写字母 7、大写字母与符号 9、汉字及其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位，超长输入不能刷速度。`accuracy_factor` 按正确率分档线性插值：≤50% → 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00。`accuracy = correct_cells / counted_cells`：`counted_cells` 是计分格数，从开头算到最后一个非空白输入所在格（含），其后的未完成格 `fields_in_scope=false`、不计入分母；`wrong_cells = counted_cells - correct_cells`，`total_cells` 为全部格数；没有计分格时正确率 0、得分 0。`speed_cpm` 仍为未加权的非空白字符/分钟，`total_chars` 每格按目标非空白字符数封顶；`duration_ms` 为服务端收包计时（`shown` 至 `finish`）。`duration_ms<=0` 时速度为 0、得分 0。提交内容不限制长度、不做字符过滤；超长或任意错误输入都可提交，但该格严格比较不相等即判错，超出目标的字符/权重不计入速度。结束提交要求带与 `answers` 一致的终结分段，全部校验通过后答案和分段才一起入库。
+- 计时：会话创建本身不计时；首次 `shown` 回执记录服务端收包时间 `timing_started_at`，首次被接受的 `finish` 以服务端收包时间减该起点作为正式 `duration_ms`（网络与服务端处理时间计入收包时长，前端本地倒计时仅用于展示）。分段确认与终结确认按 `seq`/`prev_hash`/内容摘要串联，服务端保存收包时间线、哈希、字符数与行数；分段账本本身不保存明文，但 session 会保留最新一份规范化进度快照（含当前草稿）用于倒计时强制提交；客户端上报的用时字段不参与计时。被接受的 `finish` 可幂等重试，不重新计分，也不追加重叠分段。
+- 计分：按单元格独立判定对错（严格相等，不设整行对错），**不设逐格/逐题加减分**，整次作答只得到一个 0–100 的综合分：`score = 100 × speed_factor × accuracy_factor`（不会为负，见 `backend/app/services/scoring.py`）。`speed_factor = 1 − e^(−weighted_speed_cpm/800)`：`weighted_speed_cpm = weighted_units × 60000 / duration_ms`，`weighted_units` 是各格输入按字符难度加权后的和（数字与常见标点为 6、小写字母 7、大写字母与符号 9、汉字及其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位，超长输入不能刷速度。`accuracy_factor` 按正确率分档线性插值：≤50% → 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00。`accuracy = correct_cells / counted_cells`：`counted_cells` 是计分格数，从开头算到最后一个非空白输入所在格（含），其后的未完成格 `fields_in_scope=false`、不计入分母；`wrong_cells = counted_cells - correct_cells`，`total_cells` 为全部格数；没有计分格时正确率 0、得分 0。`speed_cpm` 仍为未加权的非空白字符/分钟，`total_chars` 每格按目标非空白字符数封顶；`duration_ms` 为服务端收包计时（`shown` 至 `finish`）。`duration_ms<=0` 时速度为 0、得分 0。提交内容不限制长度、不做字符过滤；超长或任意错误输入都可提交，但该格严格比较不相等即判错，超出目标的字符/权重不计入速度。结束提交要求带与 `answers` 一致的终结分段，全部校验通过后答案和分段才一起入库。
 - 错误提示偏好：每个用户有 `show_error_hints`（默认开启），控制答题过程中是否即时标红错误单元格；比赛另有 `show_error_hints`（`null` 跟随个人、`true`/`false` 强制覆盖个人设置），创建者可在草稿/报名阶段修改，开始后锁定。
 - 退回修改偏好：每个用户有 `allow_answer_revision`（默认开启），控制普通练习中是否可点击已完成题目的任一输入项退回编辑该行，保存后按新输入重新计分；编辑或取消期间，下一行尚未提交的输入草稿会保留并恢复。比赛另有 `allow_answer_revision`（`null` 跟随个人、`true`/`false` 强制覆盖个人设置），创建者可在草稿/报名阶段修改，开始后锁定。关闭时每行提交后不能再修改；服务端仍在结束时接收最终答案列表，限制由前端执行。
-- 比赛：状态 `draft → open → running → finished`；`visibility` 为 `public`（默认）或 `private`。`countdown_seconds` 为 0（默认，不限时）或 1–86400 的整数秒，仅 `draft`/`open` 可改；开始后 `deadline_at = started_at + countdown_seconds`（未开始为 `null`，完成后保留截止时间），以后端时钟为准。后台调度器每个 `COMPETITION_SCHEDULER_INTERVAL_SECONDS` 检查一次：超过 `deadline_at + COMPETITION_DEADLINE_GRACE_SECONDS` 仍 `running` 的限时比赛，会由服务端用每场进行中 session 的 `latest_snapshot` 强制提交并计分（终结分段推进哈希链，`auto_submitted=true`，用时封顶为从 `timing_started_at` 到 `deadline_at` 的时长），随后结束比赛并推送 WebSocket 快照。宽限期内到达的正常 `finish` 仍按最终答案计分但用时封顶；宽限期外不能再确认或提交进度。不限时比赛不受调度器影响，仍由创建者手动结束（手动结束保持“未提交记为未完成”的原有语义）。公开比赛显示在列表且可通过 `POST /api/competitions/{uuid}/join` 直接加入；私有比赛不显示在未参加者的列表中（创建者、管理员和已加入者仍可见），须通过 `POST /api/competitions/join` 提交邀请码加入。只有创建者能修改设置、发布、开始、结束；创建者默认只主持、不自动参赛，如需参赛须主动加入；每位参赛者仅一次答题机会。比赛阈值仍作为硬门：`speed_cpm`（未加权字符/分钟）或 `accuracy` 低于阈值时 `thresholds_met=false`、`score=0`，`raw_score` 保留综合分公式算出的 0–100 原始分（不会为负）；达到阈值时 `score=raw_score`。详情页通过 `/api/competitions/{uuid}/ws` 接收按当前用户生成的实时快照，不再轮询。
+- 比赛：状态 `draft → open → running → finished`；`visibility` 为 `public`（默认）或 `private`。`countdown_seconds` 为 0（默认，不限时）或 1–86400 的整数秒，仅 `draft`/`open` 可改；开始后 `deadline_at = started_at + countdown_seconds`（未开始为 `null`，完成后保留截止时间），以后端时钟为准。后台调度器每个 `COMPETITION_SCHEDULER_INTERVAL_SECONDS` 检查一次：超过 `deadline_at + COMPETITION_DEADLINE_GRACE_SECONDS` 仍 `running` 的限时比赛，会由服务端用每场进行中 session 的 `latest_snapshot` 强制提交并计分（终结分段推进哈希链，`auto_submitted=true`，用时封顶为从 `timing_started_at` 到 `deadline_at` 的时长），随后结束比赛并推送 WebSocket 快照。宽限期内到达的正常 `finish` 仍按最终答案计分但用时封顶；宽限期外不能再确认或提交进度。不限时比赛不受调度器影响，仍由创建者手动结束（未提交记为未完成）。公开比赛显示在列表且可通过 `POST /api/competitions/{uuid}/join` 直接加入；私有比赛不显示在未参加者的列表中（创建者、管理员和已加入者仍可见），须通过 `POST /api/competitions/join` 提交邀请码加入。只有创建者能修改设置、发布、开始、结束；创建者默认只主持、不自动参赛，如需参赛须主动加入；每位参赛者仅一次答题机会。比赛阈值仍作为硬门：`speed_cpm`（未加权字符/分钟）或 `accuracy` 低于阈值时 `thresholds_met=false`、`score=0`，`raw_score` 保留综合分公式算出的 0–100 原始分（不会为负）；达到阈值时 `score=raw_score`。详情页通过 `/api/competitions/{uuid}/ws` 接收按当前用户生成的实时快照，不轮询。
 - 选列：普通练习由练习者开始前选择；比赛由创建者在创建/编辑时统一选择并对全体参赛者生效，开始答题时按所选列生成快照。
 - 安全基线：所有 API 响应附加 CSP / X-Frame-Options / nosniff 等安全头；修改类 `/api` 请求和 WebSocket 握手校验完整 `Origin`（协议+主机+端口，同源或 `FRONTEND_ORIGINS`）；跨源 API 仅对受信前端返回精确的 CORS 来源与 `Access-Control-Allow-Credentials`；Flask 不提供任何 SPA/静态资源路由；邀请码仅创建者/管理员能看到；私有比赛列表隐藏且必须提交邀请码，公开比赛可直接加入；管理员对用户/题库/套题的关键操作写入 `audit_logs`；会话带 `session_version`，改密、重置密码和禁用账号会立即失效旧会话与记住 Cookie，并关闭该用户的比赛 WebSocket；竞赛/题库/练习/管理员等关键写操作在单 worker 内加锁防竞态。
 - 删除题库后历史记录仍保留；删除已结束比赛后练习历史仍保留。

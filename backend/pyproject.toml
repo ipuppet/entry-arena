@@ -1,7 +1,7 @@
 [project]
 name = "entry-arena-backend"
 version = "0.1.0"
-description = "Entry Arena API server (Flask + WebSocket + SQLite)"
+description = "Entry Arena API server (Flask + WebSocket + PostgreSQL)"
 requires-python = ">=3.11"
 dependencies = [
     "flask>=3.0,<4",
@@ -11,6 +11,7 @@ dependencies = [
     "sqlalchemy>=2.0,<3",
     "flask-sock>=0.7,<1",
     "gunicorn>=23,<24",
+    "psycopg[binary]>=3.2,<4",
     "python-dotenv>=1.0,<2",
 ]
 

@@ -41,7 +41,8 @@ def validate_secret(value, *, testing: bool = False) -> None:
     ):
         raise RuntimeError(
             "SECRET_KEY is missing or too weak: set a random string of at least 32 "
-            "characters in backend/.env or the environment (for example: "
+            "characters in the environment (Docker Compose: root .env; manual: "
+            "backend/.env or shell; for example: "
             "python -c \"import secrets; print(secrets.token_hex(32))\")."
         )
 

@@ -20,8 +20,8 @@ COPY . .
 RUN chmod 755 docker-entrypoint.sh \
     && chmod -R a+rX /app \
     && useradd --create-home --uid 10001 appuser \
-    && mkdir -p /app/instance /data \
-    && chown -R appuser:appuser /app/instance /data
+    && mkdir -p /app/instance \
+    && chown -R appuser:appuser /app/instance
 
 ENV PATH=/app/.venv/bin:$PATH
 

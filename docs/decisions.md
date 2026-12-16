@@ -3,7 +3,7 @@
 ## 认证与权限
 
 - Flask-Login + 签名 Session Cookie（`HttpOnly`、`SameSite=Lax`，`SESSION_COOKIE_SECURE` 可配置；记住登录 Cookie 跟随 Secure，30 天）；密码使用 Werkzeug 哈希。
-- `SECRET_KEY` 无开发默认值，`create_app` 拒绝缺失/占位/低强度密钥（至少 32 位且字符种类足够），应用加载前读取 `backend/.env`。
+- `SECRET_KEY` 无开发默认值，`create_app` 拒绝缺失/占位/低强度密钥（至少 32 位且字符种类足够）；统一从环境变量读取，Docker Compose 由根目录 `.env` 提供，手动部署由 `backend/.env` 或 Shell 提供，不再自动生成或写入数据卷。
 - `user_loader` 校验 Session/remember Cookie 中的 `用户ID:session_version`：禁用账号、版本不匹配或缺少版本段时一律返回 `None`。改密/重置密码/禁用账号会递增 `session_version`，立即吊销旧会话、旧记住 Cookie 与该用户的比赛 WebSocket；用户自己改密后用新版本刷新当前登录态。
 - 管理员不能修改自己的角色或禁用自己，系统始终保留至少一名可用管理员；首个管理员由 CLI 创建。
 - 不可见资源统一返回 404；可见但无操作权限返回 403；练习提交仅允许本人。
@@ -33,7 +33,7 @@
 - 比赛实时更新由 `backend/app/realtime.py` 的进程内 `CompetitionHub` + Flask-Sock 实现。写操作提交后用 uuid 发布轻量通知；WebSocket 线程在独立应用上下文/数据库连接中按当前连接用户重新查询比赛详情（不缓存共享 ORM 对象，不泄露创建者邀请码），发送 `{type:"competition", competition}`；删除/不可见发送 `{type:"competition_removed"}` 并关闭 4404。订阅先于初始快照建立以避免漏通知。`CompetitionHub` 限制每用户最多 4 个、全局最多 32 个连接（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限以 4429 关闭；改密/重置/禁用时按用户 id 触发订阅的 `revoked` 事件，socket 以 4401 关闭，并在每次快照时复核 `session_version`。
 - 前端比赛详情只维持一条 WebSocket；断线采用指数退避（1/2/4/8 秒，上限 8 秒）重连，每次重连前先用 REST 同步详情；离开页面或切换比赛时清理 socket 与定时器。`PracticeView` 的 interval 仅驱动界面计时。
 - Gunicorn 以 1 个 gthread worker + 多线程运行（`scripts/start.sh`，`THREADS` 默认 64），使内存限流、线程锁与同进程 WebSocket 广播一致；每个打开的 WebSocket 占用一个线程。多 worker/多实例部署需改为 Redis 等共享存储、分布式锁与消息总线；当前版本不支持多 worker。
-- Docker Compose 一键部署由 `postgres`（PostgreSQL 17，数据卷 `entry-arena-postgres-data`）、`backend` 与 `frontend` 组成：Nginx 提供构建后的 SPA 并使用 `try_files` 回退到 `index.html`，同源代理 `/api/` 与 WebSocket（保留原始 Host/端口）；后端 8000 不发布到宿主机，等待 postgres 健康检查通过后启动。Compose 通过 `TRUSTED_PROXY_HOPS=1` 配合 Nginx 转发的 `X-Forwarded-For/Proto/Host`。后端 `DATABASE_URL` 指向 `postgres:5432`；自动生成的 `SECRET_KEY` 仍保存在命名卷 `entry-arena-backend-data` 的 `/data`，入口脚本每次启动执行迁移、在无管理员时初始化管理员（`ADMIN_PASSWORD` 缺省则随机打印），可选创建示例题库。容器内固定单 worker，对外暴露 8080 而不是 80。
+- Docker Compose 一键部署由 `postgres`（PostgreSQL 17，数据卷 `entry-arena-postgres-data`）、`backend` 与 `frontend` 组成：Nginx 提供构建后的 SPA 并使用 `try_files` 回退到 `index.html`，同源代理 `/api/` 与 WebSocket（保留原始 Host/端口）；后端 8000 不发布到宿主机，等待 postgres 健康检查通过后启动。Compose 通过 `TRUSTED_PROXY_HOPS=1` 配合 Nginx 转发的 `X-Forwarded-For/Proto/Host`。后端 `DATABASE_URL` 指向 `postgres:5432`；`SECRET_KEY` 由根目录 `.env` 通过环境变量注入后端，不使用额外数据卷；入口脚本每次启动执行迁移、在无管理员时初始化管理员（`ADMIN_PASSWORD` 缺省则随机打印），可选创建示例题库。容器内固定单 worker，对外暴露 8080 而不是 80。
 
 ## 业务规则
 

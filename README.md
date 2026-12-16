@@ -52,13 +52,16 @@ docs/                  api.md / decisions.md
 ### 1. Docker Compose 一键部署（推荐）
 
 ```bash
-cp .env.example .env          # 可选：修改端口或预先设置管理员初始密码
+cp .env.example .env
+# 必填：生成随机密钥并写入 .env 的 SECRET_KEY
+python3 -c 'import secrets; print(secrets.token_hex(32))'
+# 编辑 .env：填写 SECRET_KEY，按需修改端口或预先设置管理员初始密码
 docker compose up -d --build
 # 打开 http://localhost:8080
 ```
 
 - 默认前端端口为 **8080**（只将前端端口映射到宿主机），不占用 80；修改根目录 `.env` 的 `FRONTEND_PORT` 即可换端口。默认监听 `0.0.0.0`，只允许本机访问可设 `FRONTEND_BIND=127.0.0.1`。后端 8000 只在 Compose 内部网络暴露。
-- Compose 会同时启动 PostgreSQL 17 服务（数据卷 `entry-arena-postgres-data`）；首次启动会自动执行数据库迁移，并在数据卷中生成、持久化 `SECRET_KEY`。若数据库中没有管理员，会按 `ADMIN_USERNAME`（默认 `admin`）创建管理员：在首次启动前于根目录 `.env` 设置 `ADMIN_PASSWORD` 即可使用指定初始密码；未设置时会随机生成并打印到后端容器日志：
+- Compose 会同时启动 PostgreSQL 17 服务（数据卷 `entry-arena-postgres-data`）；`SECRET_KEY` 必须通过根目录 `.env` 提供，首次启动会自动执行数据库迁移。若数据库中没有管理员，会按 `ADMIN_USERNAME`（默认 `admin`）创建管理员：在首次启动前于根目录 `.env` 设置 `ADMIN_PASSWORD` 即可使用指定初始密码；未设置时会随机生成并打印到后端容器日志：
 
   ```bash
   docker compose logs backend | grep "Generated administrator initial password"
@@ -66,7 +69,7 @@ docker compose up -d --build
 
   管理员创建后，再修改 `ADMIN_PASSWORD` 不会重置已有账号密码；请登录后在「个人中心」的「修改密码」中修改初始密码。
 - 需要内置示例题库时，在首次启动前设置 `SEED_DEMO=true`（默认关闭）。
-- 全部业务数据保存在 PostgreSQL 数据卷 `entry-arena-postgres-data`；自动生成的 `SECRET_KEY` 保存在 `entry-arena-backend-data` 卷的 `/data`。`docker compose down` 不会删除数据；`docker compose down -v` 会清空全部数据（含数据库）。PostgreSQL 默认只映射到宿主机 `127.0.0.1:${POSTGRES_PORT:-5432}`，可通过 `.env` 修改；默认密码仅用于内网，生产环境务必在首次启动前修改根目录 `.env` 中 `DATABASE_URL` 的密码（Compose 的 postgres 容器会从 URL 解析并初始化库名、用户、密码；密码请只使用字母、数字、短横线等 URL 安全字符，避免 `@ : / # % ? & $` 和空格）。
+- 全部业务数据保存在 PostgreSQL 数据卷 `entry-arena-postgres-data`。`docker compose down` 不会删除数据；`docker compose down -v` 会清空数据库。`SECRET_KEY` 只由根目录 `.env` 管理，不存放在任何数据卷中；请将 `.env` 与数据库卷一起备份并妥善保管，修改 `SECRET_KEY` 会使现有登录会话全部失效。PostgreSQL 默认只映射到宿主机 `127.0.0.1:${POSTGRES_PORT:-5432}`，可通过 `.env` 修改；默认密码仅用于内网，生产环境务必在首次启动前修改根目录 `.env` 中 `DATABASE_URL` 的密码（Compose 的 postgres 容器会从 URL 解析并初始化库名、用户、密码；密码请只使用字母、数字、短横线等 URL 安全字符，避免 `@ : / # % ? & $` 和空格）。
 - 前端 Nginx 提供 SPA 静态文件与 history 路由回退，并将 `/api/`（含 WebSocket `Upgrade`）同源代理到后端的 `backend:8000`，因此浏览器无需配置跨域来源。Compose 已设置 `TRUSTED_PROXY_HOPS=1`。
 - 更新代码：`docker compose up -d --build`；查看状态/日志：`docker compose ps`、`docker compose logs -f backend`。
 - Compose 自身提供 HTTP。对公网部署时建议在外层再放 HTTPS 反向代理，并设置 `SESSION_COOKIE_SECURE=true`、`FRONTEND_ORIGINS=https://你的域名`。
@@ -149,7 +152,7 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 | `ADMIN_USERNAME` | `admin` | 首次创建管理员时使用的用户名 |
 | `ADMIN_PASSWORD` | 空 | 首次创建管理员时的密码；留空则随机生成并打印到日志（不会覆盖已有管理员） |
 | `SEED_DEMO` | `false` | 首次启动后是否创建内置示例题库 |
-| `SECRET_KEY` | 空 | 留空时自动生成并保存到数据卷；也可显式提供 |
+| `SECRET_KEY` | 无默认值（必填） | 必须在根目录 `.env` 提供至少 32 位高随机性字符串；缺失、占位或低强度时后端拒绝启动，修改后现有登录会话全部失效 |
 | `THREADS` | `64` | Gunicorn gthread 线程数（固定 1 个 worker） |
 | `WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL` | `4` / `32` | 每个用户 / 全局 WebSocket 连接上限 |
 | `SESSION_COOKIE_SECURE` | `false` | 外层使用 HTTPS 时设为 `true` |

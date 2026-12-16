@@ -2,8 +2,6 @@
 set -eu
 
 APP_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-DATA_DIR="${DATA_DIR:-/data}"
-mkdir -p "$DATA_DIR"
 
 export FLASK_APP="${FLASK_APP:-wsgi}"
 if [ -z "${DATABASE_URL:-}" ]; then
@@ -11,15 +9,9 @@ if [ -z "${DATABASE_URL:-}" ]; then
   exit 1
 fi
 
-# Reuse a generated key across restarts so sessions survive container restarts.
-# /data only stores the secret key now; all application data lives in PostgreSQL.
 if [ -z "${SECRET_KEY:-}" ]; then
-  SECRET_FILE="$DATA_DIR/.secret_key"
-  if [ ! -s "$SECRET_FILE" ]; then
-    (umask 077 && python -c 'import secrets; print(secrets.token_hex(32))' > "$SECRET_FILE")
-  fi
-  SECRET_KEY="$(cat "$SECRET_FILE")"
-  export SECRET_KEY
+  echo "SECRET_KEY is not set: provide it via the environment (Docker Compose: root .env)." >&2
+  exit 1
 fi
 
 cd "$APP_DIR"

@@ -60,7 +60,7 @@
 
 ### PATCH `/api/auth/profile`（别名 PATCH `/api/auth/me`）
 
-需登录，用于在「个人资料」页面修改当前用户信息。请求 `{ "nickname": "新昵称", "branch": "新支行" }`（至少提供一个可修改字段）；`nickname` 1–32 字，`branch` 1–64 字，非法返回 `400 VALIDATION_ERROR`。用户名暂不可修改：请求中带有不同的 `username` 返回 `400 USERNAME_IMMUTABLE` 且不修改任何字段，带原用户名则忽略。成功返回 `200 { "user": {...} }`。
+需登录，用于在「个人中心」修改当前用户资料。请求 `{ "nickname": "新昵称", "branch": "新支行" }`（至少提供一个可修改字段）；`nickname` 1–32 字，`branch` 1–64 字，非法返回 `400 VALIDATION_ERROR`。用户名暂不可修改：请求中带有不同的 `username` 返回 `400 USERNAME_IMMUTABLE` 且不修改任何字段，带原用户名则忽略。成功返回 `200 { "user": {...} }`。
 
 ### PATCH `/api/auth/preferences`
 

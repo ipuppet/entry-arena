@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import api from '../api/client'
 import { notify } from '../notify'
 import { useAuthStore } from '../stores/auth'
 
@@ -41,18 +42,86 @@ async function save() {
     saving.value = false
   }
 }
+
+// ---------------- 偏好设置 ----------------
+
+const prefsSaving = ref(false)
+const prefShowErrorHints = ref(auth.user?.show_error_hints !== false)
+const prefAllowRevision = ref(auth.user?.allow_answer_revision !== false)
+
+async function savePreferences() {
+  if (prefsSaving.value) return
+  prefsSaving.value = true
+  try {
+    await auth.updatePreferences({
+      show_error_hints: prefShowErrorHints.value,
+      allow_answer_revision: prefAllowRevision.value,
+    })
+    prefShowErrorHints.value = auth.user?.show_error_hints !== false
+    prefAllowRevision.value = auth.user?.allow_answer_revision !== false
+    notify('偏好设置已保存', 'success')
+  } catch {
+    // toast shown by interceptor; keep the form as-is
+  } finally {
+    prefsSaving.value = false
+  }
+}
+
+// ---------------- 修改密码 ----------------
+
+const pwSaving = ref(false)
+const pwError = ref('')
+const pwForm = ref({ current_password: '', new_password: '', confirm: '' })
+
+async function submitPassword() {
+  if (pwSaving.value) return
+  pwError.value = ''
+  const { current_password, new_password, confirm } = pwForm.value
+  if (!current_password) {
+    pwError.value = '请输入当前密码'
+    return
+  }
+  if (new_password.length < 8 || new_password.length > 128) {
+    pwError.value = '新密码长度须为 8–128 个字符'
+    return
+  }
+  if (new_password !== confirm) {
+    pwError.value = '两次输入的新密码不一致'
+    return
+  }
+  if (new_password === current_password) {
+    pwError.value = '新密码不能与当前密码相同'
+    return
+  }
+  pwSaving.value = true
+  try {
+    await api.post(
+      '/auth/change-password',
+      { current_password, new_password },
+      { silent: true }
+    )
+    pwForm.value = { current_password: '', new_password: '', confirm: '' }
+    notify('密码已修改，下次请使用新密码登录', 'success')
+  } catch (err) {
+    pwError.value = err.apiMessage || '修改密码失败，请稍后重试'
+  } finally {
+    pwSaving.value = false
+  }
+}
 </script>
 
 <template>
   <div>
     <div class="page-header">
       <div>
-        <h1>个人资料</h1>
-        <p>修改你的昵称和支行信息；用户名用于登录，暂时不可修改。</p>
+        <h1>个人中心</h1>
+        <p>管理你的个人资料、答题偏好和登录密码。</p>
       </div>
     </div>
 
-    <div class="card" style="max-width: 560px">
+    <section class="card profile-card" aria-labelledby="profile-info-title">
+      <h2 id="profile-info-title" class="card-title">个人资料</h2>
+
       <div class="form-row">
         <label class="form-label" for="profile-username">用户名</label>
         <input
@@ -100,6 +169,123 @@ async function save() {
         </button>
         <RouterLink class="btn btn-ghost" to="/">返回</RouterLink>
       </div>
-    </div>
+    </section>
+
+    <section class="card profile-card" aria-labelledby="profile-prefs-title">
+      <h2 id="profile-prefs-title" class="card-title">偏好设置</h2>
+
+      <form @submit.prevent="savePreferences">
+        <label class="pref-option" for="pref-error-hints">
+          <input id="pref-error-hints" v-model="prefShowErrorHints" type="checkbox" />
+          <span>
+            <strong>练习时提示输入错误的位置</strong>
+            <small class="muted">开启后，提交每行时立即用红色标出错误项并保留输入值；关闭后完成行只用中性色显示，结束后仍可查看详细结果。</small>
+          </span>
+        </label>
+        <label class="pref-option" for="pref-allow-revision">
+          <input id="pref-allow-revision" v-model="prefAllowRevision" type="checkbox" />
+          <span>
+            <strong>练习时允许退回修改已提交的题目</strong>
+            <small class="muted">开启后，答题过程中可点击已完成题目的题号返回并重新编辑该行，保存后按新输入重新计分；关闭后每行提交后不能再修改。</small>
+          </span>
+        </label>
+        <p class="muted small">
+          以上偏好用于普通练习和未单独设置对应选项的比赛。比赛创建者设置了比赛级选项时，将以比赛设置为准。
+        </p>
+        <div class="actions" style="margin-top: 16px">
+          <button class="btn btn-primary" type="submit" :disabled="prefsSaving">
+            <span v-if="prefsSaving" class="spinner"></span>保存偏好
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card profile-card" aria-labelledby="profile-password-title">
+      <h2 id="profile-password-title" class="card-title">修改密码</h2>
+
+      <form class="password-form" @submit.prevent="submitPassword">
+        <div class="form-row">
+          <label class="form-label" for="pw-current">当前密码</label>
+          <input
+            id="pw-current"
+            v-model="pwForm.current_password"
+            class="input"
+            type="password"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="pw-new">新密码（8–128 个字符）</label>
+          <input
+            id="pw-new"
+            v-model="pwForm.new_password"
+            class="input"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            maxlength="128"
+            required
+          />
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="pw-confirm">确认新密码</label>
+          <input
+            id="pw-confirm"
+            v-model="pwForm.confirm"
+            class="input"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            maxlength="128"
+            required
+          />
+        </div>
+        <p v-if="pwError" class="form-error">{{ pwError }}</p>
+        <div class="actions" style="margin-top: 16px">
+          <button class="btn btn-primary" type="submit" :disabled="pwSaving">
+            <span v-if="pwSaving" class="spinner"></span>保存新密码
+          </button>
+        </div>
+      </form>
+    </section>
   </div>
 </template>
+
+<style scoped>
+.profile-card {
+  max-width: 640px;
+}
+
+.password-form {
+  max-width: 420px;
+}
+
+.pref-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+
+.pref-option input {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.pref-option span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pref-option small {
+  line-height: 1.6;
+}
+</style>

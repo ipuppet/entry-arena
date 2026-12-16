@@ -5,35 +5,13 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     # 官方 postgres 镜像需要 POSTGRES_USER/PASSWORD/DB 做首次初始化；
-    # 这里在容器启动前从统一的 DATABASE_URL 解析并导出，避免用户维护两套配置。
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        set -eu
-        url="$${DATABASE_URL:-postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena}"
-        case "$${url}" in
-          postgresql+psycopg://*) ;;
-          *) echo "DATABASE_URL must start with postgresql+psycopg://" >&2; exit 1 ;;
-        esac
-        rest="$${url#*://}"
-        userinfo="$${rest%%@*}"
-        hostpart="$${rest#*@}"
-        user="$${userinfo%%:*}"
-        password="$${userinfo#*:}"
-        db_part="$${hostpart%%\?*}"
-        db="$${db_part##*/}"
-        if [ -z "$${user}" ] || [ -z "$${password}" ] || [ -z "$${db}" ]; then
-          echo "Invalid DATABASE_URL: expected postgresql+psycopg://user:password@host:port/database" >&2
-          exit 1
-        fi
-        export POSTGRES_USER="$${user}"
-        export POSTGRES_PASSWORD="$${password}"
-        export POSTGRES_DB="$${db}"
-        exec docker-entrypoint.sh postgres
+    # scripts/postgres-entrypoint.sh 从统一的 DATABASE_URL 解析并导出它们，
+    # 避免用户维护两套配置。
+    entrypoint: ["/bin/sh", "/usr/local/bin/entry-arena-postgres-entrypoint.sh"]
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena}
     volumes:
+      - ./scripts/postgres-entrypoint.sh:/usr/local/bin/entry-arena-postgres-entrypoint.sh:ro
       - postgres_data:/var/lib/postgresql/data
     # 仅绑定宿主机回环地址，方便本地排障；
     # 不需要宿主机访问时可删除 ports 段。

@@ -524,6 +524,20 @@ p {
   margin-top: 2px;
 }
 
+.stat-card .value small {
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+/* Secondary lines under a stat value: derived factors and weighted variants. */
+.stat-card .sub {
+  margin-top: 2px;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 /* ---------------- Lists / empty ---------------- */
 
 .bank-grid {

@@ -206,29 +206,20 @@ function fieldResultText(a, index) {
             <div class="stat-card">
               <div class="label">正确率</div>
               <div class="value">{{ formatAccuracy(detail.accuracy) }}</div>
+              <div class="sub">准确系数 {{ formatFactor(detail.accuracy_factor) }}</div>
             </div>
             <div class="stat-card">
-              <div class="label">准确系数</div>
-              <div class="value">{{ formatFactor(detail.accuracy_factor) }}</div>
-            </div>
-            <div class="stat-card">
-              <div class="label">加权录入速度（加权单位/分）</div>
-              <div class="value">{{ formatScore(detail.weighted_speed_cpm) }}</div>
-            </div>
-            <div class="stat-card">
-              <div class="label">速度系数</div>
-              <div class="value">{{ formatFactor(detail.speed_factor) }}</div>
-            </div>
-            <div class="stat-card">
-              <div class="label">录入速度（字符/分）</div>
-              <div class="value">{{ detail.speed_cpm }}</div>
+              <div class="label">录入速度</div>
+              <div class="value">{{ detail.speed_cpm }} <small>字符/分</small></div>
+              <div class="sub">加权速度 {{ formatScore(detail.weighted_speed_cpm) }} 加权单位/分</div>
+              <div class="sub">速度系数 {{ formatFactor(detail.speed_factor) }}</div>
             </div>
             <div class="stat-card">
               <div class="label">用时</div>
               <div class="value">{{ formatDuration(detail.duration_ms) }}</div>
             </div>
             <div class="stat-card">
-              <div class="label">正确 / 错误或留空 / 未完成（项）</div>
+              <div class="label">正确 / 错误或留空 / 未完成</div>
               <div class="value">
                 {{ detail.correct_count }} / {{ detail.wrong_count }} /
                 {{ detail.total_count - detail.answered_count }}

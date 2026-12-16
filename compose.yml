@@ -20,7 +20,15 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -q
+        - >-
+          url="$${DATABASE_URL}";
+          rest="$${url#*://}";
+          userinfo="$${rest%%@*}";
+          user="$${userinfo%%:*}";
+          hostpart="$${rest#*@}";
+          dbpart="$${hostpart%%\?*}";
+          db="$${dbpart##*/}";
+          pg_isready -q -U "$${user}" -d "$${db}"
       interval: 5s
       timeout: 3s
       retries: 12

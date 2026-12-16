@@ -129,7 +129,7 @@ export const usePracticeStore = defineStore('practice', {
     syncError: '',
   }),
   getters: {
-    // Progress is measured in question rows.  The API's total_cells/scored_cells
+    // Progress is measured in question rows.  The API's total_cells/counted_cells
     // are scoring cells, so derive the row total from the loaded question list.
     totalRows: (state) => state.questions.length,
     answeredList(state) {

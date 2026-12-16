@@ -19,9 +19,9 @@ def test_evaluate_judges_cells_without_per_cell_points():
     assert correct["chars"] == 5
     assert correct["weighted_units"] == 46  # 张三 28 + 001 18
     assert correct["fields_correct"] == [True, True]
-    assert correct["fields_scored"] == [True, True]
+    assert correct["fields_in_scope"] == [True, True]
     assert wrong["fields_correct"] == [True, False]
-    assert wrong["fields_scored"] == [True, True]
+    assert wrong["fields_in_scope"] == [True, True]
     assert wrong["chars"] == 6
     # Typed units are capped per cell at the target's units: "1.00" = 3 digits
     # + "." = 24, the same as the target "0.99".
@@ -34,7 +34,7 @@ def test_summarize_composes_speed_and_accuracy_on_a_zero_to_hundred_scale():
     summary = scoring.summarize([correct, wrong], total_cells=6, duration_ms=60000)
     assert summary["correct_cells"] == 3
     assert summary["wrong_cells"] == 1
-    assert summary["scored_cells"] == 4
+    assert summary["counted_cells"] == 4
     assert summary["accuracy"] == 0.75
     assert summary["accuracy_denominator"] == 4
     assert summary["total_cells"] == 6
@@ -56,7 +56,7 @@ def test_summarize_composes_speed_and_accuracy_on_a_zero_to_hundred_scale():
     empty = scoring.summarize([], total_cells=6)
     assert empty["raw_score"] == 0
     assert empty["score"] == 0
-    assert empty["scored_cells"] == 0
+    assert empty["counted_cells"] == 0
     assert empty["correct_cells"] == 0
     assert empty["accuracy"] == 0.0
     assert empty["speed_cpm"] == 0
@@ -69,7 +69,7 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     # A blank before the last entered cell is in scope and counts as wrong.
     gap = scoring.evaluate(1, ["张三", "001"], ["", "001"])
     assert gap["fields_correct"] == [False, True]
-    assert gap["fields_scored"] == [True, True]
+    assert gap["fields_in_scope"] == [True, True]
     assert gap["chars"] == 3
     assert gap["weighted_units"] == 18
     summary = scoring.summarize([gap], total_cells=2, duration_ms=60000)
@@ -81,14 +81,14 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     # of the accuracy denominator and not typed content for speed.
     trailing = scoring.evaluate(1, ["张三", "001"], ["张三", ""])
     assert trailing["fields_correct"] == [True, False]
-    assert trailing["fields_scored"] == [True, False]
+    assert trailing["fields_in_scope"] == [True, False]
     whitespace_tail = scoring.evaluate(1, ["张三", "001"], ["张三", "   "])
-    assert whitespace_tail["fields_scored"] == [True, False]
+    assert whitespace_tail["fields_in_scope"] == [True, False]
     assert whitespace_tail["chars"] == 2
     summary = scoring.summarize([trailing], total_cells=2, duration_ms=60000)
     assert summary["correct_cells"] == 1
     assert summary["wrong_cells"] == 0
-    assert summary["scored_cells"] == 1
+    assert summary["counted_cells"] == 1
     assert summary["accuracy"] == 1.0
     assert summary["weighted_speed_cpm"] == 28.0
     assert summary["speed_factor"] == 0.0344
@@ -101,7 +101,7 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     summary = scoring.summarize([first, second], total_cells=3, duration_ms=60000)
     assert summary["wrong_cells"] == 1
     assert summary["correct_cells"] == 1
-    assert summary["scored_cells"] == 2
+    assert summary["counted_cells"] == 2
     assert summary["accuracy"] == 0.5
     assert summary["accuracy_factor"] == 0.0
     assert summary["raw_score"] == 0.0
@@ -110,8 +110,8 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     blank_first = scoring.evaluate(1, ["张三"], [""])
     later = scoring.evaluate(2, ["001"], ["001"])
     scoped = scoring.mark_fields_in_scope([blank_first, later])
-    assert scoped[0]["fields_scored"] == [True]
-    assert scoped[1]["fields_scored"] == [True]
+    assert scoped[0]["fields_in_scope"] == [True]
+    assert scoped[1]["fields_in_scope"] == [True]
     summary = scoring.summarize(scoped, total_cells=2, duration_ms=60000)
     assert summary["wrong_cells"] == 1
     assert summary["correct_cells"] == 1
@@ -120,10 +120,10 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
 
     # No entered content at all means everything is unfinished.
     untouched = scoring.evaluate(1, ["张三"], [""])
-    assert untouched["fields_scored"] == [False]
+    assert untouched["fields_in_scope"] == [False]
     assert untouched["chars"] == 0
     summary = scoring.summarize([untouched], total_cells=1, duration_ms=60000)
-    assert summary["scored_cells"] == 0
+    assert summary["counted_cells"] == 0
     assert summary["score"] == 0.0
 
 

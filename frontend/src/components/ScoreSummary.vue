@@ -10,7 +10,7 @@ const props = defineProps({
 
 const unfinishedCount = computed(() => {
   const total = Number(props.result.total_cells || 0)
-  const answered = Number(props.result.scored_cells || 0)
+  const answered = Number(props.result.counted_cells || 0)
   return Math.max(0, total - answered)
 })
 </script>

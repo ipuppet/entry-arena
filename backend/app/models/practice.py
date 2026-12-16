@@ -47,7 +47,7 @@ class AnswerSession(db.Model):
     min_speed_cpm = db.Column(db.Integer, nullable=True)
     min_accuracy = db.Column(db.Float, nullable=True)
     total_cells = db.Column(db.Integer, nullable=False, default=0)
-    scored_cells = db.Column(db.Integer, nullable=False, default=0)
+    counted_cells = db.Column(db.Integer, nullable=False, default=0)
     correct_cells = db.Column(db.Integer, nullable=False, default=0)
     wrong_cells = db.Column(db.Integer, nullable=False, default=0)
     score = db.Column(db.Float, nullable=False, default=0)
@@ -129,7 +129,7 @@ class AnswerSession(db.Model):
             "columns": [dict(column) for column in (self.columns or [])],
             # Scoring counts are answer cells (rows × selected columns).
             "total_cells": self.total_cells,
-            "scored_cells": self.scored_cells,
+            "counted_cells": self.counted_cells,
             "correct_cells": self.correct_cells,
             "wrong_cells": self.wrong_cells,
             "score": self.score,
@@ -240,7 +240,7 @@ class SessionQuestion(db.Model):
             "elapsed_ms": self.elapsed_ms,
             "answered": inputs is not None,
             "fields_correct": list(scoring_result.get("fields_correct") or []),
-            "fields_scored": list(scoring_result.get("fields_scored") or []),
+            "fields_in_scope": list(scoring_result.get("fields_in_scope") or []),
         }
 
 

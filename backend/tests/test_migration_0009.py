@@ -45,11 +45,11 @@ def test_upgrade_and_downgrade_0009(tmp_path):
         session_columns = {
             column["name"] for column in inspector.get_columns("answer_sessions")
         }
-        assert {"total_cells", "scored_cells", "correct_cells", "wrong_cells", "thresholds_met"} <= session_columns
+        assert {"total_cells", "counted_cells", "correct_cells", "wrong_cells", "thresholds_met"} <= session_columns
         participant_columns = {
             column["name"] for column in inspector.get_columns("competition_participants")
         }
-        assert {"total_cells", "scored_cells", "correct_cells"} <= participant_columns
+        assert {"total_cells", "counted_cells", "correct_cells"} <= participant_columns
         assert "total_count" not in participant_columns
 
         session_indexes = {
@@ -63,6 +63,19 @@ def test_upgrade_and_downgrade_0009(tmp_path):
             if fk["referred_table"] != "questions"
         }
         assert fk_targets == {"answer_sessions"}
+
+        # SQLite can only rename a UNIQUE constraint by rebuilding the table;
+        # upgraded databases must end up with the same names as fresh models.
+        question_constraints = {
+            c["name"] for c in inspector.get_unique_constraints("session_questions")
+        }
+        assert "uq_session_questions_session_seq" in question_constraints
+        assert "uq_practice_answers_session_seq" not in question_constraints
+        checkpoint_constraints = {
+            c["name"] for c in inspector.get_unique_constraints("session_checkpoints")
+        }
+        assert "uq_session_checkpoints_session_seq" in checkpoint_constraints
+        assert "uq_practice_checkpoints_session_seq" not in checkpoint_constraints
 
         downgrade(directory=str(MIGRATIONS_DIR), revision=OLD_REVISION)
         inspector = inspect(db.engine)
@@ -78,3 +91,12 @@ def test_upgrade_and_downgrade_0009(tmp_path):
             index["name"] for index in inspector.get_indexes("practice_sessions")
         }
         assert "ix_practice_sessions_user_status_started" in old_indexes
+        old_question_constraints = {
+            c["name"] for c in inspector.get_unique_constraints("practice_answers")
+        }
+        assert "uq_practice_answers_session_seq" in old_question_constraints
+        assert "uq_session_questions_session_seq" not in old_question_constraints
+        old_checkpoint_constraints = {
+            c["name"] for c in inspector.get_unique_constraints("practice_checkpoints")
+        }
+        assert "uq_practice_checkpoints_session_seq" in old_checkpoint_constraints

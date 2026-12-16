@@ -456,7 +456,7 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     # Competitions and practice use the same cell-level rule: this row has two
     # correct cells; the unanswered second row is excluded.
     assert result["correct_cells"] == 2
-    assert result["scored_cells"] == 2
+    assert result["counted_cells"] == 2
     assert result["accuracy"] == 1.0
     assert result["thresholds_met"] is True
     assert result["accuracy_factor"] == 1.0

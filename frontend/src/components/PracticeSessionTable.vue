@@ -59,7 +59,7 @@ const emit = defineEmits(['open'])
             {{ s.status === 'finished' ? s.speed_cpm : '—' }}
           </td>
           <td v-if="!compact" class="num text-right">
-            {{ s.correct_cells }} / {{ s.scored_cells }} / {{ s.total_cells }}
+            {{ s.correct_cells }} / {{ s.counted_cells }} / {{ s.total_cells }}
           </td>
           <td class="num text-right">
             {{ s.status === 'finished' ? formatDuration(s.duration_ms) : '—' }}

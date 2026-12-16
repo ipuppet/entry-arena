@@ -675,7 +675,7 @@ def _finalize_session_locked(
 
     for key in (
         "total_cells",
-        "scored_cells",
+        "counted_cells",
         "correct_cells",
         "wrong_cells",
         "accuracy",

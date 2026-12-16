@@ -23,7 +23,7 @@ PARTICIPANT_SCORING_FIELDS = (
     "speed_factor",
     "accuracy_factor",
     "duration_ms",
-    "scored_cells",
+    "counted_cells",
     "correct_cells",
     "total_cells",
 )
@@ -184,7 +184,7 @@ class CompetitionParticipant(db.Model):
     speed_factor = db.Column(db.Float, nullable=True)
     accuracy_factor = db.Column(db.Float, nullable=True)
     duration_ms = db.Column(db.Integer, nullable=True)
-    scored_cells = db.Column(db.Integer, nullable=True)
+    counted_cells = db.Column(db.Integer, nullable=True)
     correct_cells = db.Column(db.Integer, nullable=True)
     total_cells = db.Column(db.Integer, nullable=True)
     joined_at = db.Column(db.DateTime, nullable=False, default=utcnow)
@@ -206,7 +206,7 @@ class CompetitionParticipant(db.Model):
             "speed_factor": self.speed_factor,
             "accuracy_factor": self.accuracy_factor,
             "duration_ms": self.duration_ms,
-            "scored_cells": self.scored_cells,
+            "counted_cells": self.counted_cells,
             "correct_cells": self.correct_cells,
             "total_cells": self.total_cells,
             "joined_at": to_iso(self.joined_at),

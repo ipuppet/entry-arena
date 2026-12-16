@@ -13,7 +13,7 @@ const auth = useAuthStore()
 
 const nickname = ref(auth.user?.nickname || '')
 const branch = ref(auth.user?.branch || '')
-const submitting = ref(false)
+const isSavingProfile = ref(false)
 
 const nicknameLength = computed(() => Array.from(nickname.value.trim()).length)
 const branchLength = computed(() => Array.from(branch.value.trim()).length)
@@ -27,12 +27,12 @@ const validationMessage = computed(() => {
 })
 
 async function save() {
-  if (submitting.value) return
+  if (isSavingProfile.value) return
   if (validationMessage.value) {
     notify(validationMessage.value, 'error')
     return
   }
-  submitting.value = true
+  isSavingProfile.value = true
   try {
     await auth.updateProfile({
       nickname: nickname.value.trim(),
@@ -44,18 +44,19 @@ async function save() {
   } catch {
     // toast shown by interceptor
   } finally {
-    submitting.value = false
+    isSavingProfile.value = false
   }
 }
 
 // ---------------- 偏好设置 ----------------
 
+const isSavingPreferences = ref(false)
 const prefShowErrorHints = ref(auth.user?.show_error_hints !== false)
 const prefAllowRevision = ref(auth.user?.allow_answer_revision !== false)
 
 async function savePreferences() {
-  if (submitting.value) return
-  submitting.value = true
+  if (isSavingPreferences.value) return
+  isSavingPreferences.value = true
   try {
     await auth.updatePreferences({
       show_error_hints: prefShowErrorHints.value,
@@ -67,17 +68,18 @@ async function savePreferences() {
   } catch {
     // toast shown by interceptor; keep the form as-is
   } finally {
-    submitting.value = false
+    isSavingPreferences.value = false
   }
 }
 
 // ---------------- 修改密码 ----------------
 
+const isSavingPassword = ref(false)
 const pwError = ref('')
 const pwForm = ref({ current_password: '', new_password: '', confirmPassword: '' })
 
 async function submitPassword() {
-  if (submitting.value) return
+  if (isSavingPassword.value) return
   pwError.value = ''
   const { current_password, new_password, confirmPassword } = pwForm.value
   if (!current_password) {
@@ -89,7 +91,7 @@ async function submitPassword() {
     pwError.value = passwordError
     return
   }
-  submitting.value = true
+  isSavingPassword.value = true
   try {
     await api.post(
       '/auth/change-password',
@@ -101,7 +103,7 @@ async function submitPassword() {
   } catch (err) {
     pwError.value = err.apiMessage || '修改密码失败，请稍后重试'
   } finally {
-    submitting.value = false
+    isSavingPassword.value = false
   }
 }
 </script>
@@ -160,8 +162,8 @@ async function submitPassword() {
       <p v-if="validationMessage" class="form-error">{{ validationMessage }}</p>
 
       <div class="row-actions" style="margin-top: 16px">
-        <button class="btn btn-primary" type="button" :disabled="submitting || !!validationMessage" @click="save">
-          <span v-if="submitting" class="spinner"></span>保存
+        <button class="btn btn-primary" type="button" :disabled="isSavingProfile || !!validationMessage" @click="save">
+          <span v-if="isSavingProfile" class="spinner"></span>保存
         </button>
         <RouterLink class="btn btn-ghost" to="/">返回</RouterLink>
       </div>
@@ -189,8 +191,8 @@ async function submitPassword() {
           以上偏好用于普通练习和未单独设置对应选项的比赛。比赛创建者设置了比赛级选项时，将以比赛设置为准。
         </p>
         <div class="actions" style="margin-top: 16px">
-          <button class="btn btn-primary" type="submit" :disabled="submitting">
-            <span v-if="submitting" class="spinner"></span>保存偏好
+          <button class="btn btn-primary" type="submit" :disabled="isSavingPreferences">
+            <span v-if="isSavingPreferences" class="spinner"></span>保存偏好
           </button>
         </div>
       </form>
@@ -241,8 +243,8 @@ async function submitPassword() {
         </div>
         <p v-if="pwError" class="form-error">{{ pwError }}</p>
         <div class="actions" style="margin-top: 16px">
-          <button class="btn btn-primary" type="submit" :disabled="submitting">
-            <span v-if="submitting" class="spinner"></span>保存新密码
+          <button class="btn btn-primary" type="submit" :disabled="isSavingPassword">
+            <span v-if="isSavingPassword" class="spinner"></span>保存新密码
           </button>
         </div>
       </form>

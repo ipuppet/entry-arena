@@ -135,8 +135,8 @@ def mark_fields_in_scope(results: list[dict]) -> list[dict]:
 
     ``results`` are ordered by ``seq``.  Locate the final non-whitespace input
     across all rows/cells.  Every cell up to and including it is in scope
-    (``fields_scored=True``); every cell after it is unfinished and excluded
-    from accuracy.  This function updates each result with ``fields_scored``
+    (``fields_in_scope=True``); every cell after it is unfinished and excluded
+    from accuracy.  This function updates each result with ``fields_in_scope``
     and returns the results in sequence order.
     """
     ordered = sorted(results, key=lambda item: item.get("seq", 0))
@@ -154,12 +154,12 @@ def mark_fields_in_scope(results: list[dict]) -> list[dict]:
         inputs = result.get("input_values") or []
         width = max(len(fields), len(inputs))
         if row_index < last_row:
-            scored = [True] * width
+            in_scope = [True] * width
         elif row_index == last_row:
-            scored = [index <= last_field for index in range(width)]
+            in_scope = [index <= last_field for index in range(width)]
         else:
-            scored = [False] * width
-        result["fields_scored"] = scored
+            in_scope = [False] * width
+        result["fields_in_scope"] = in_scope
     return ordered
 
 
@@ -168,7 +168,7 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
 
     There is deliberately no row-level correct/wrong result and no per-cell
     score any more.  ``fields_correct`` records each cell (strict string
-    equality, keeping leading zeros and case); ``fields_scored`` marks the
+    equality, keeping leading zeros and case); ``fields_in_scope`` marks the
     cells at or before the last non-whitespace input in the whole attempt
     (filled in by :func:`mark_fields_in_scope`).  ``chars`` counts typed
     non-whitespace characters and ``weighted_units`` their difficulty weight;
@@ -192,7 +192,7 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
     result = {
         "seq": seq,
         "fields_correct": fields_correct,
-        "fields_scored": [],
+        "fields_in_scope": [],
         "elapsed_ms": elapsed_ms,
         "chars": chars,
         "weighted_units": weighted_units,
@@ -211,34 +211,34 @@ def summarize(
 
     ``results`` should cover every session answer row (unsubmitted rows may
     use blank inputs) so the last-entered cutoff is computed over the whole
-    attempt.  ``scored_cells`` counts in-scope cells (through the last
+    attempt.  ``counted_cells`` counts in-scope cells (through the last
     entered content); trailing unfinished cells are excluded from accuracy.
-    ``accuracy = correct_cells / scored_cells``.  ``speed_cpm`` is plain
+    ``accuracy = correct_cells / counted_cells``.  ``speed_cpm`` is plain
     non-whitespace characters per minute; ``weighted_speed_cpm`` is the
     difficulty-weighted variant used by the speed factor.  Durations are
     server-derived; a zero duration yields a zero speed factor and score 0.
     """
     ordered = mark_fields_in_scope([dict(result) for result in results])
     correct = 0
-    answered = 0
+    counted = 0
     total_chars = 0
     weighted_units = 0
     for result in ordered:
-        scored = result.get("fields_scored") or []
+        in_scope = result.get("fields_in_scope") or []
         fields = result.get("fields_correct") or []
-        answered += sum(1 for flag in scored if flag)
+        counted += sum(1 for flag in in_scope if flag)
         correct += sum(
             1
             for index, ok in enumerate(fields)
-            if index < len(scored) and scored[index] and ok
+            if index < len(in_scope) and in_scope[index] and ok
         )
         total_chars += int(result.get("chars", 0))
         # Cells outside the scoring scope have blank inputs, so their
         # weighted units are 0 and summing all rows is equivalent to summing
         # only in-scope cells.
         weighted_units += int(result.get("weighted_units", 0))
-    wrong = answered - correct
-    accuracy = round(correct / answered, 4) if answered else 0.0
+    wrong = counted - correct
+    accuracy = round(correct / counted, 4) if counted else 0.0
     speed_cpm = int(round(total_chars * 60000 / duration_ms)) if duration_ms > 0 else 0
     weighted_speed_cpm = (
         round(weighted_units * 60000 / duration_ms, 1) if duration_ms > 0 else 0.0
@@ -248,13 +248,13 @@ def summarize(
     raw_score = round(MAX_SCORE * speed_f * accuracy_f, 1)
     return {
         "total_cells": total_cells,
-        "scored_cells": answered,
+        "counted_cells": counted,
         "correct_cells": correct,
         "wrong_cells": wrong,
         "score": raw_score,
         "raw_score": raw_score,
         "accuracy": accuracy,
-        "accuracy_denominator": answered,
+        "accuracy_denominator": counted,
         "speed_cpm": speed_cpm,
         "total_chars": total_chars,
         "weighted_units": weighted_units,

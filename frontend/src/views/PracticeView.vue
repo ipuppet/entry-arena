@@ -277,7 +277,7 @@ function handleEnter(index) {
     stopClock()
     resetCurrent()
     syncDraft()
-    completeAttempt()
+    completeSession()
   } else {
     resetCurrent()
     syncDraft()
@@ -311,7 +311,7 @@ function cancelEditRow() {
   }
 }
 
-async function completeAttempt({ confirmEarly = false } = {}) {
+async function completeSession({ confirmEarly = false } = {}) {
   if (submitting.value || !session.value || result.value) return
   // Keep the current partially typed/edited row: it is part of progress.
   const pendingSeq = practice.currentSeq
@@ -352,7 +352,7 @@ function maybeAutoSubmit() {
   notify('比赛倒计时结束，正在自动提交当前进度…', 'info')
   // Do not wait for a confirmation dialog or the next user action; a late
   // network is retried by the store, and the server force-submits at deadline.
-  completeAttempt()
+  completeSession()
 }
 
 function leavePractice() {
@@ -612,7 +612,7 @@ watch(
           class="btn btn-danger"
           type="button"
           :disabled="submitting || cancelling || !practice.isTimingReady || !!practice.syncError"
-          @click="completeAttempt({ confirmEarly: true })"
+          @click="completeSession({ confirmEarly: true })"
         >
           <template v-if="practice.completedElapsedMs !== null">
             {{ session.competition ? '重试提交答题' : '重试提交练习' }}

@@ -190,7 +190,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
   "session": {
     "uuid": "…", "bank_uuid": "…", "bank_name": "柜面业务录入",
     "columns": [ { "key": "col_9f2a1b3c", "header": "姓名" }, { "key": "col_7c8d9e0f", "header": "金额" } ],
-    "total_cells": 6, "scored_cells": 0, "correct_cells": 0, "wrong_cells": 0,
+    "total_cells": 6, "counted_cells": 0, "correct_cells": 0, "wrong_cells": 0,
     "score": 0, "raw_score": 0, "accuracy": 0.0, "speed_cpm": 0, "total_chars": 0,
     "weighted_speed_cpm": 0.0, "speed_factor": 0.0, "accuracy_factor": 0.0,
     "thresholds_met": true, "min_speed_cpm": null, "min_accuracy": null,
@@ -260,17 +260,17 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 ```
 
 - `seq` 不能重复（`400 DUPLICATE_SEQ`）、必须在本次题目中（`400 INVALID_SEQ`）。
-- 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配（留空）处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格判错；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记对错，`fields_scored` 标记该格是否在计分范围内；不存在整行 `is_correct`，也不存在逐格得分。正确率按单元格计算，得分是整次作答的综合分（见下）。
+- 每题的 `inputs` 必须是与该 session 已选列数等长的字符串数组（`400 VALIDATION_ERROR`）；缺省/空串按未匹配（留空）处理，不做字符过滤或大小写/空白规范化。**输入长度不限**：超长或任意文本都可提交，但按严格比较该格判错；所有输入仅通过 SQLAlchemy 参数绑定写入/比较，不拼入 SQL。每个单元格独立严格比较（`"1250.5"` ≠ `"1250.50"`，`"张三"` ≠ `"张三 "`），`fields_correct` 逐格标记对错，`fields_in_scope` 标记该格是否在计分范围内；不存在整行 `is_correct`，也不存在逐格得分。正确率按单元格计算，得分是整次作答的综合分（见下）。
 - `elapsed_ms` 可空或 0–24h 整数，仅作展示，超过服务端测得总用时会被截断。
 - `completed_elapsed_ms` 与 `duration_ms` 已从协议移除；请求携带任一字段返回 `400 LEGACY_TIMING_FIELD`（已成功结束会话的幂等重试除外）。
 - 计时：`timing_started_at` 为首次 `shown` 的服务端收包时间；`duration_ms = max(0, now - timing_started_at)`，其中 `now` 是服务端接受首次 `finish` 的收包时间。客户端时钟与上报用时都不参与正式计时；分段 `server_elapsed_ms` 可用于前端显示校准。
 - `checkpoint` 是终结确认分段，必须推进当前链（`seq = checkpoint_seq + 1`、`prev_hash = checkpoint_hash`），`draft` 必须为 `null`，且 `entries` 的行集合与每行 `inputs` 必须与 `answers` 完全一致（服务端强制提交时则使用 session 上最新快照的已完成行及当前草稿，自动追加终结分段并置 `auto_submitted=true`）；序号/前置哈希不符返回 `409 CHECKPOINT_OUT_OF_ORDER`，草稿非空返回 `400 VALIDATION_ERROR`，内容不一致返回 `409 CHECKPOINT_MISMATCH`。校验通过后答案与终结分段在同一事务提交，任一失败不改变答案或链头。
 - 计分（综合评分，满分 100）：`score = raw_score = round(100 × speed_factor × accuracy_factor, 1)`（`backend/app/services/scoring.py`）。**不再按题计分、不再逐格加减分**：`fields_correct` 只保留对错，响应不再包含 `field_points` / `earned_points`。
-- **准确率与准确系数**：`scored_cells` 为最后一个非空白输入所在格之前的计分格数（含错误/留空格，UI 显示为「计分项」）；`correct_cells` 为其中正确格数，`wrong_cells = scored_cells - correct_cells`，`accuracy = round(correct_cells / scored_cells, 4)`（没有计分格时为 0）。`accuracy_factor` 按正确率分档线性插值：≤0.50 → 0，0.60 → 0.06，0.70 → 0.22，0.80 → 0.45，0.90 → 0.70，0.95 → 0.85，0.98 → 0.95，1.00 → 1.00。未提交整行按空白参与范围计算，但在没有后续输入时整行都属于未完成（`fields_scored=false`），不计入正确率。
+- **准确率与准确系数**：`counted_cells` 为最后一个非空白输入所在格之前的计分格数（含错误/留空格，UI 显示为「计分项」）；`correct_cells` 为其中正确格数，`wrong_cells = counted_cells - correct_cells`，`accuracy = round(correct_cells / counted_cells, 4)`（没有计分格时为 0）。`accuracy_factor` 按正确率分档线性插值：≤0.50 → 0，0.60 → 0.06，0.70 → 0.22，0.80 → 0.45，0.90 → 0.70，0.95 → 0.85，0.98 → 0.95，1.00 → 1.00。未提交整行按空白参与范围计算，但在没有后续输入时整行都属于未完成（`fields_in_scope=false`），不计入正确率。
 - **速度与速度系数**：`speed_cpm = round(total_chars × 60000 / duration_ms)`，`total_chars` 是所选列输入去掉所有空白后的 Unicode 字符数，每格最多计目标非空白字符数（`min(输入字符数, 目标字符数)`）。`weighted_units` 是各格输入按字符难度加权的单位之和（数字与标点 6、小写字母 7、大写字母与符号 9、汉字等其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位；`weighted_speed_cpm = round(weighted_units × 60000 / duration_ms, 1)`；`speed_factor = round(1 − e^(−weighted_speed_cpm/800), 4)`。`duration_ms<=0` 时两种速度均为 0、`speed_factor=0`。
 
 - **比赛阈值**：仅比赛 session 应用。`speed_cpm >= min_speed_cpm` 且 `accuracy >= min_accuracy` 时 `thresholds_met=true`、`score=raw_score`；否则 `thresholds_met=false`、`score=0`，`raw_score` 保留（综合分公式算出的 0–100 原始分，不会为负）。阈值比较的是未加权的 `speed_cpm` 与 `accuracy`。普通练习 `thresholds_met` 恒为 `true`、`score=raw_score`。
-- 响应 `200 { "session": { ..., "status": "finished", "finished_at": "…", "weighted_speed_cpm", "speed_factor", "accuracy_factor", "answers": [ { "seq", "target_values": [...], "input_values": [...] | null, "fields_correct": [bool...], "fields_scored": [bool...], "elapsed_ms", "answered" } ] } }`；`session.columns` 同样是本次使用的列快照。未作答的题目 `input_values=null`、`answered=false`，仍返回完整的 `fields_correct=false` 与按全局最后输入位置计算的 `fields_scored`（较早的空白为错误格，末尾未完成项不计入正确率）。
+- 响应 `200 { "session": { ..., "status": "finished", "finished_at": "…", "weighted_speed_cpm", "speed_factor", "accuracy_factor", "answers": [ { "seq", "target_values": [...], "input_values": [...] | null, "fields_correct": [bool...], "fields_in_scope": [bool...], "elapsed_ms", "answered" } ] } }`；`session.columns` 同样是本次使用的列快照。未作答的题目 `input_values=null`、`answered=false`，仍返回完整的 `fields_correct=false` 与按全局最后输入位置计算的 `fields_in_scope`（较早的空白为错误格，末尾未完成项不计入正确率）。
 
 ### POST `/api/practice/sessions/{uuid}/cancel`
 
@@ -336,7 +336,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
   "session_uuid": null,
   "score": null, "raw_score": null, "speed_cpm": null, "accuracy": null,
   "weighted_speed_cpm": null, "speed_factor": null, "accuracy_factor": null,
-  "duration_ms": null, "scored_cells": null, "correct_cells": null, "total_cells": null,
+  "duration_ms": null, "counted_cells": null, "correct_cells": null, "total_cells": null,
   "joined_at": "…", "finished_at": null
 }
 ```

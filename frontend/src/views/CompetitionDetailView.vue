@@ -99,10 +99,10 @@ const lifecycle = computed(() => {
   return actions
 })
 
-const canAttempt = computed(
+const canStartSession = computed(
   () => !!comp.value && comp.value.status === 'running' && !!my.value && !my.value.session_uuid
 )
-const hasActiveAttempt = computed(
+const hasActiveSession = computed(
   () =>
     !!comp.value &&
     comp.value.status === 'running' &&
@@ -110,7 +110,7 @@ const hasActiveAttempt = computed(
     my.value.status === 'in_progress' &&
     !!my.value.session_uuid
 )
-const hasFinishedAttempt = computed(
+const hasFinishedSession = computed(
   () => !!my.value && my.value.status === 'finished' && !!my.value.session_uuid
 )
 const errorHintLabel = computed(() => formatErrorHintLabel(comp.value?.show_error_hints))
@@ -266,9 +266,9 @@ async function runLifecycle(action) {
   }
 }
 
-async function startAttempt() {
+async function startSession() {
   if (busyAction.value) return
-  busyAction.value = 'attempt'
+  busyAction.value = 'answer'
   try {
     const { data } = await api.post(`/competitions/${uuid.value}/sessions`)
     router.push({ name: 'practice-session', params: { sessionUuid: data.session.uuid } })
@@ -307,7 +307,7 @@ async function joinPublic() {
   }
 }
 
-function continueAttempt() {
+function continueSession() {
   if (my.value?.session_uuid) {
     router.push({ name: 'practice-session', params: { sessionUuid: my.value.session_uuid } })
   }
@@ -513,24 +513,24 @@ onBeforeUnmount(() => {
           </template>
 
           <button
-            v-if="canAttempt"
+            v-if="canStartSession"
             class="btn btn-primary btn-lg"
             type="button"
             :disabled="!!busyAction"
-            @click="startAttempt"
+            @click="startSession"
           >
-            <span v-if="busyAction === 'attempt'" class="spinner"></span>开始答题
+            <span v-if="busyAction === 'answer'" class="spinner"></span>开始答题
           </button>
           <button
-            v-if="hasActiveAttempt"
+            v-if="hasActiveSession"
             class="btn btn-primary btn-lg"
             type="button"
-            @click="continueAttempt"
+            @click="continueSession"
           >
             继续答题
           </button>
           <RouterLink
-            v-if="comp.status !== 'running' && hasFinishedAttempt"
+            v-if="comp.status !== 'running' && hasFinishedSession"
             class="btn btn-primary btn-lg"
             :to="{ name: 'practice-session', params: { sessionUuid: my.session_uuid } }"
           >
@@ -667,7 +667,7 @@ onBeforeUnmount(() => {
                     {{ formatAccuracy(p.accuracy) }}
                     <div class="muted small">准确系数 {{ formatFactor(p.accuracy_factor) }}</div>
                   </td>
-                  <td class="num text-right">{{ p.correct_cells }} / {{ p.scored_cells }} / {{ p.total_cells }}</td>
+                  <td class="num text-right">{{ p.correct_cells }} / {{ p.counted_cells }} / {{ p.total_cells }}</td>
                   <td class="num text-right">{{ formatDuration(p.duration_ms) }}</td>
                 </template>
                 <template v-else>

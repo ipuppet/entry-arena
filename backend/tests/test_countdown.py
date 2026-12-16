@@ -191,7 +191,7 @@ def test_deadline_force_submits_latest_confirmed_progress(app, make_user):
         assert row.correct_cells == 2
         assert row.wrong_cells == 1
         assert row.total_cells == 4
-        assert row.scored_cells == 3
+        assert row.counted_cells == 3
         assert row.accuracy == 0.6667
         # This room uses the default thresholds, so the effective score is live.
         assert row.thresholds_met is True

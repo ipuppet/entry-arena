@@ -204,7 +204,7 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     # Typed weight units (speed only): 张三=28, 1250.50=42, 李四=28, 1.00=24.
     assert session["correct_cells"] == 3
     assert session["wrong_cells"] == 1
-    assert session["scored_cells"] == 4
+    assert session["counted_cells"] == 4
     assert session["total_cells"] == 4
     assert session["score"] == 4.7
     assert session["raw_score"] == 4.7
@@ -222,7 +222,7 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
         "field_points" not in answer and "earned_points" not in answer
         for answer in session["answers"]
     )
-    assert [answer["fields_scored"] for answer in session["answers"]] == [
+    assert [answer["fields_in_scope"] for answer in session["answers"]] == [
         [True, True],
         [True, True],
     ]
@@ -429,7 +429,7 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert result["score"] == 0.0
     assert result["correct_cells"] == 1
     assert result["wrong_cells"] == 3
-    assert result["scored_cells"] == 4
+    assert result["counted_cells"] == 4
     assert result["accuracy"] == 0.25
     assert result["accuracy_factor"] == 0.0
     # Overlong input is counted for speed only up to the target's non-whitespace
@@ -490,13 +490,13 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert result["score"] == 0.0
     assert result["correct_cells"] == 0
     assert result["wrong_cells"] == 1
-    assert result["scored_cells"] == 1
+    assert result["counted_cells"] == 1
     assert result["accuracy"] == 0.0
     assert result["answers"][0]["fields_correct"] == [False, False]
-    assert result["answers"][0]["fields_scored"] == [True, False]
+    assert result["answers"][0]["fields_in_scope"] == [True, False]
     assert "earned_points" not in result["answers"][0]
     # The unattempted second row is entirely outside the scoring scope.
-    assert result["answers"][1]["fields_scored"] == [False, False]
+    assert result["answers"][1]["fields_in_scope"] == [False, False]
     assert "is_correct" not in result["answers"][0]
 
     # A blank before later entered content is in scope and wrong; the other
@@ -515,7 +515,7 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
-    assert result["answers"][0]["fields_scored"] == [True, True, True, True]
+    assert result["answers"][0]["fields_in_scope"] == [True, True, True, True]
     assert "earned_points" not in result["answers"][0]
     assert result["total_chars"] == 31
     assert result["speed_cpm"] == 31
@@ -525,7 +525,7 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert result["raw_score"] == 7.0
     assert result["correct_cells"] == 3
     assert result["wrong_cells"] == 1
-    assert result["scored_cells"] == 4
+    assert result["counted_cells"] == 4
     assert result["accuracy"] == 0.75
 
 

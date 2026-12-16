@@ -32,6 +32,8 @@ let timerId = null
 let questionStart = Date.now()
 // The partially typed next row, kept aside while an earlier row is edited.
 let draftBeforeEdit = null
+// Which input item was clicked when reopening an answered row.
+let editStartField = 0
 
 const elapsedMs = computed(() => {
   if (result.value) return result.value.duration_ms
@@ -179,7 +181,7 @@ function onEnter(index) {
   }
 }
 
-function beginEditRow(seq) {
+function beginEditRow(seq, fieldIndex = 0) {
   if (!allowRevision.value || submitting.value || result.value) return
   if (!(seq in practice.entries)) return
   if (practice.editingSeq === null && practice.currentSeq !== null) {
@@ -191,6 +193,7 @@ function beginEditRow(seq) {
       activeField: activeField.value,
     }
   }
+  editStartField = fieldIndex
   practice.beginEdit(seq)
 }
 
@@ -353,7 +356,11 @@ watch(
           { length: columns.value.length },
           (_, index) => saved[index] ?? ''
         )
-        activeField.value = 0
+        activeField.value = Math.min(
+          Math.max(0, editStartField),
+          Math.max(0, columns.value.length - 1)
+        )
+        editStartField = 0
       } else if (draftBeforeEdit && draftBeforeEdit.seq === seq) {
         const draft = draftBeforeEdit
         draftBeforeEdit = null
@@ -369,7 +376,7 @@ watch(
         resetCurrent()
       }
       questionStart = Date.now()
-      focusField(practice.editingSeq === seq ? 0 : activeField.value)
+      focusField(activeField.value)
     }
   }
 )
@@ -565,17 +572,7 @@ watch(
               >
                 <td class="col-seq seq-no">
                   <button
-                    v-if="allowRevision && q.seq in entries && practice.currentSeq !== q.seq"
-                    class="seq-action"
-                    type="button"
-                    :title="`点击修改第 ${q.seq} 题`"
-                    :aria-label="`修改第 ${q.seq} 题`"
-                    @click="beginEditRow(q.seq)"
-                  >
-                    {{ q.seq }}
-                  </button>
-                  <button
-                    v-else-if="practice.editingSeq === q.seq"
+                    v-if="practice.editingSeq === q.seq"
                     class="seq-action seq-cancel"
                     type="button"
                     title="取消修改，保留原来的答案"
@@ -611,7 +608,17 @@ watch(
                   }"
                 >
                   <template v-if="q.seq in entries && practice.currentSeq !== q.seq">
-                    <span class="done-input">{{ entries[q.seq].input_values[index] || '（空）' }}</span>
+                    <button
+                      v-if="allowRevision"
+                      class="input-edit-trigger"
+                      type="button"
+                      :title="`点击修改第 ${q.seq} 题`"
+                      :aria-label="`修改第 ${q.seq} 题${col.header}输入`"
+                      @click="beginEditRow(q.seq, index)"
+                    >
+                      <span class="done-input">{{ entries[q.seq].input_values[index] || '（空）' }}</span>
+                    </button>
+                    <span v-else class="done-input">{{ entries[q.seq].input_values[index] || '（空）' }}</span>
                   </template>
                   <input
                     v-else-if="practice.currentSeq === q.seq"
@@ -644,7 +651,7 @@ watch(
          ：按 <kbd>Enter</kbd> 依次跳到下一列，在最后一列按 <kbd>Enter</kbd> 提交本行并进入下一行。
         得分按速度与正确率综合评定（满分 100 分），详见 <RouterLink to="/scoring">计分说明</RouterLink>。每个输入项只判定对错；开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
         <template v-if="allowRevision">
-          当前允许退回修改：点击已完成题目的题号即可重新编辑该行，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
+          当前允许退回修改：点击已完成题目的任一输入项即可重新编辑该行并定位到该项，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
         </template>
         <template v-else>
           当前不允许退回修改：每行提交后不能再编辑。
@@ -744,7 +751,7 @@ watch(
 }
 
 .practice-table th {
-  text-align: center;
+  text-align: left;
   font-size: 0.8rem;
   color: var(--text-muted);
   font-weight: 600;
@@ -862,6 +869,30 @@ watch(
   font-size: 0.86rem;
   letter-spacing: 0.01em;
   word-break: break-all;
+}
+
+.input-edit-trigger {
+  display: block;
+  width: calc(100% + 8px);
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.input-edit-trigger:hover {
+  background: var(--primary-soft);
+  border-color: #cbd7ff;
+}
+
+.input-edit-trigger:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .todo-input {

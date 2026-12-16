@@ -385,7 +385,7 @@ p {
 }
 
 .table th {
-  text-align: center;
+  text-align: left;
   font-weight: 600;
   color: var(--text-muted);
   font-size: 0.82rem;

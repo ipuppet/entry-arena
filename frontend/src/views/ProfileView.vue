@@ -186,7 +186,7 @@ async function submitPassword() {
           <input id="pref-allow-revision" v-model="prefAllowRevision" type="checkbox" />
           <span>
             <strong>练习时允许退回修改已提交的题目</strong>
-            <small class="muted">开启后，答题过程中可点击已完成题目的题号返回并重新编辑该行，保存后按新输入重新计分；关闭后每行提交后不能再修改。</small>
+            <small class="muted">开启后，答题过程中可点击已完成题目的任一输入项返回并重新编辑该行，保存后按新输入重新计分；关闭后每行提交后不能再修改。</small>
           </span>
         </label>
         <p class="muted small">

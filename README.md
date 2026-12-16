@@ -162,7 +162,11 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 
 ```bash
 cd backend
-uv run pytest -q      # 57 passed
+uv run pytest -q      # 58 passed
+
+cd ../frontend
+npm run lint          # ESLint 9 + eslint-plugin-vue：模板未定义绑定等检查
+npm run build
 ```
 
 测试覆盖认证与限流、密码修改/重置及会话版本吊销、用户名大小写规范化、管理员审计日志与搜索、题库审核与按列练习、历史快照、退出后继续/练习取消/最近记录、任意与超长输入的安全判定、错误提示偏好与比赛覆盖、比赛邀请码/阈值/排行榜、服务端计时、限时比赛倒计时/宽限提交/到点强制提交、配额与竞态回归、计分纯函数及 CLI 初始化；另覆盖蓝图前缀、无 SPA 托管、CORS 凭证预检、Origin 方案校验、可信代理转发头、WebSocket 连接上限/吊销与真实 WebSocket 推送/鉴权。
@@ -172,7 +176,7 @@ uv run pytest -q      # 57 passed
 - 题库状态：`draft → pending → approved`；`pending → rejected → pending`；`pending/approved → draft`；仅 `draft`/`rejected` 可编辑。
 - 题目：`columns` 是有序的 `[{key, header}]`，每道题的 `values` 与列位置对齐；字符串严格相等，保留前导零、空格、大小写。
 - 计时：会话创建本身不计时；首次 `shown` 回执记录服务端收包时间 `timing_started_at`，首次被接受的 `finish` 以服务端收包时间减该起点作为正式 `duration_ms`（网络与服务端处理时间计入收包时长，前端本地倒计时仅用于展示）。分段确认与终结确认按 `seq`/`prev_hash`/内容摘要串联，服务端保存收包时间线、哈希、字符数与行数；分段账本本身不保存明文，但 session 会保留最新一份规范化进度快照（含当前草稿）用于倒计时强制提交；客户端上报的 `completed_elapsed_ms` / `duration_ms` 会被拒绝（`400 LEGACY_TIMING_FIELD`）。被接受的 `finish` 可幂等重试，不再重新计分或追加重叠分段。
-- 计分：按单元格独立判定对错（严格相等，不设整行对错），但**不再有逐格/逐题加减分**，整次作答只得到一个 0–100 的综合分：`score = 100 × speed_factor × accuracy_factor`（不会为负，见 `backend/app/services/scoring.py`）。`speed_factor = 1 − e^(−weighted_speed_cpm/800)`：`weighted_speed_cpm = weighted_units × 60000 / duration_ms`，`weighted_units` 是各格输入按字符难度加权后的和（数字与常见标点为 6、小写字母 7、大写字母与符号 9、汉字及其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位，超长输入不能刷速度。`accuracy_factor` 按正确率分档线性插值：≤50% → 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00。`accuracy = correct_cells / scored_cells`：`scored_cells` 是计分格数，从开头算到最后一个非空白输入所在格（含），其后的未完成格 `fields_scored=false`、不计入分母；`wrong_cells = scored_cells - correct_cells`，`total_cells` 为全部格数；没有计分格时正确率 0、得分 0。`speed_cpm` 仍为未加权的非空白字符/分钟，`total_chars` 每格按目标非空白字符数封顶；`duration_ms` 为服务端收包计时（`shown` 至 `finish`）。`duration_ms<=0` 时速度为 0、得分 0。提交内容不限制长度、不做字符过滤；超长或任意错误输入都可提交，但该格严格比较不相等即判错，超出目标的字符/权重不计入速度。结束提交要求带与 `answers` 一致的终结分段，全部校验通过后答案和分段才一起入库。
+- 计分：按单元格独立判定对错（严格相等，不设整行对错），但**不再有逐格/逐题加减分**，整次作答只得到一个 0–100 的综合分：`score = 100 × speed_factor × accuracy_factor`（不会为负，见 `backend/app/services/scoring.py`）。`speed_factor = 1 − e^(−weighted_speed_cpm/800)`：`weighted_speed_cpm = weighted_units × 60000 / duration_ms`，`weighted_units` 是各格输入按字符难度加权后的和（数字与常见标点为 6、小写字母 7、大写字母与符号 9、汉字及其他文字 14、其余字符 7，空白 0），每格最多计目标值的权重单位，超长输入不能刷速度。`accuracy_factor` 按正确率分档线性插值：≤50% → 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00。`accuracy = correct_cells / counted_cells`：`counted_cells` 是计分格数，从开头算到最后一个非空白输入所在格（含），其后的未完成格 `fields_in_scope=false`、不计入分母；`wrong_cells = counted_cells - correct_cells`，`total_cells` 为全部格数；没有计分格时正确率 0、得分 0。`speed_cpm` 仍为未加权的非空白字符/分钟，`total_chars` 每格按目标非空白字符数封顶；`duration_ms` 为服务端收包计时（`shown` 至 `finish`）。`duration_ms<=0` 时速度为 0、得分 0。提交内容不限制长度、不做字符过滤；超长或任意错误输入都可提交，但该格严格比较不相等即判错，超出目标的字符/权重不计入速度。结束提交要求带与 `answers` 一致的终结分段，全部校验通过后答案和分段才一起入库。
 - 错误提示偏好：每个用户有 `show_error_hints`（默认开启），控制答题过程中是否即时标红错误单元格；比赛另有 `show_error_hints`（`null` 跟随个人、`true`/`false` 强制覆盖个人设置），创建者可在草稿/报名阶段修改，开始后锁定。
 - 退回修改偏好：每个用户有 `allow_answer_revision`（默认开启），控制普通练习中是否可点击已完成题目的任一输入项退回编辑该行，保存后按新输入重新计分；编辑或取消期间，下一行尚未提交的输入草稿会保留并恢复。比赛另有 `allow_answer_revision`（`null` 跟随个人、`true`/`false` 强制覆盖个人设置），创建者可在草稿/报名阶段修改，开始后锁定。关闭时每行提交后不能再修改；服务端仍在结束时接收最终答案列表，限制由前端执行。
 - 比赛：状态 `draft → open → running → finished`；`visibility` 为 `public`（默认）或 `private`。`countdown_seconds` 为 0（默认，不限时）或 1–86400 的整数秒，仅 `draft`/`open` 可改；开始后 `deadline_at = started_at + countdown_seconds`（未开始为 `null`，完成后保留截止时间），以后端时钟为准。后台调度器每个 `COMPETITION_SCHEDULER_INTERVAL_SECONDS` 检查一次：超过 `deadline_at + COMPETITION_DEADLINE_GRACE_SECONDS` 仍 `running` 的限时比赛，会由服务端用每场进行中 session 的 `latest_snapshot` 强制提交并计分（终结分段推进哈希链，`auto_submitted=true`，用时封顶为从 `timing_started_at` 到 `deadline_at` 的时长），随后结束比赛并推送 WebSocket 快照。宽限期内到达的正常 `finish` 仍按最终答案计分但用时封顶；宽限期外不能再确认或提交进度。不限时比赛不受调度器影响，仍由创建者手动结束（手动结束保持“未提交记为未完成”的原有语义）。公开比赛显示在列表且可通过 `POST /api/competitions/{uuid}/join` 直接加入；私有比赛不显示在未参加者的列表中（创建者、管理员和已加入者仍可见），须通过 `POST /api/competitions/join` 提交邀请码加入。只有创建者能修改设置、发布、开始、结束；创建者默认只主持、不自动参赛，如需参赛须主动加入；每位参赛者仅一次答题机会。比赛阈值仍作为硬门：`speed_cpm`（未加权字符/分钟）或 `accuracy` 低于阈值时 `thresholds_met=false`、`score=0`，`raw_score` 保留综合分公式算出的 0–100 原始分（不会为负）；达到阈值时 `score=raw_score`。详情页通过 `/api/competitions/{uuid}/ws` 接收按当前用户生成的实时快照，不再轮询。

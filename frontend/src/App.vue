@@ -112,6 +112,7 @@ async function handleLogout() {
           <RouterLink to="/banks" active-class="active">题库</RouterLink>
           <RouterLink to="/competitions" active-class="active">比赛</RouterLink>
           <RouterLink to="/history" active-class="active">历史</RouterLink>
+          <RouterLink to="/scoring" active-class="active">计分说明</RouterLink>
           <template v-if="auth.isAdmin">
             <RouterLink to="/admin/reviews" active-class="active">审核</RouterLink>
             <RouterLink to="/admin/sets" active-class="active">套题</RouterLink>

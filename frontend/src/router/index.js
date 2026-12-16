@@ -51,6 +51,11 @@ const routes = [
     component: () => import('../views/HistoryView.vue'),
   },
   {
+    path: '/scoring',
+    name: 'scoring',
+    component: () => import('../views/ScoringGuideView.vue'),
+  },
+  {
     path: '/competitions',
     name: 'competitions',
     component: () => import('../views/CompetitionsView.vue'),

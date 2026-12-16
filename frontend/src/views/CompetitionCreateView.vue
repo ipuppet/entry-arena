@@ -292,7 +292,8 @@ onMounted(load)
       <div class="threshold-preview">
         <strong>当前阈值：</strong>
         速度 ≥ {{ Number(minSpeed) || 0 }} 字符/分钟，正确率 ≥
-        {{ formatAccuracy(cleanAccuracy()) }}；达到阈值后按「100 × 速度系数 × 准确系数」计分，低于任一阈值得分记为 0 分。
+        {{ formatAccuracy(cleanAccuracy()) }}；达到阈值后按综合评分计分，低于任一阈值得分记为 0 分。
+        <RouterLink to="/scoring">计分说明</RouterLink>
       </div>
 
       <p v-if="validation && (title || bankUuid)" class="form-error">{{ validation }}</p>

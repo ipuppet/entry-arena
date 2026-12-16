@@ -5,11 +5,12 @@ import { storeToRefs } from 'pinia'
 import { usePracticeStore } from '../stores/practice'
 import { useAuthStore } from '../stores/auth'
 import { notify } from '../notify'
+import ScoreSummary from '../components/ScoreSummary.vue'
+import ScoreFormula from '../components/ScoreFormula.vue'
 import {
   countCharacters,
   formatAccuracy,
   formatDuration,
-  formatFactor,
   formatScore,
 } from '../utils/format'
 
@@ -405,42 +406,9 @@ watch(
           最低录入速度 {{ result.min_speed_cpm }} 字符/分钟，最低正确率 {{ formatAccuracy(result.min_accuracy) }}。
         </div>
 
-        <div class="stat-grid">
-          <div class="stat-card">
-            <div class="label">正确率</div>
-            <div class="value">{{ formatAccuracy(result.accuracy) }}</div>
-            <div class="sub">准确系数 {{ formatFactor(result.accuracy_factor) }}</div>
-          </div>
-          <div class="stat-card">
-            <div class="label">录入速度</div>
-            <div class="value">{{ result.speed_cpm }} <small>字符/分</small></div>
-            <div class="sub">加权速度 {{ formatScore(result.weighted_speed_cpm) }} 加权单位/分</div>
-            <div class="sub">速度系数 {{ formatFactor(result.speed_factor) }}</div>
-          </div>
-          <div class="stat-card">
-            <div class="label">用时</div>
-            <div class="value">{{ formatDuration(result.duration_ms) }}</div>
-          </div>
-          <div class="stat-card">
-            <div class="label">计分项 / 总项数</div>
-            <div class="value">{{ result.answered_count }} / {{ result.total_count }}</div>
-          </div>
-          <div class="stat-card">
-            <div class="label">正确 / 错误或留空（项）</div>
-            <div class="value">{{ result.correct_count }} / {{ result.wrong_count }}</div>
-          </div>
-        </div>
+        <ScoreSummary :result="result" />
 
-        <div class="score-formula">
-          <span class="muted">综合得分 = 100 × 速度系数 × 准确系数</span>
-          <strong>
-            100 × {{ formatFactor(result.speed_factor) }} × {{ formatFactor(result.accuracy_factor) }}
-            ≈ {{ formatScore(result.raw_score) }}
-          </strong>
-          <span v-if="result.competition && !result.threshold_met" class="muted">
-            （未达比赛阈值，最终得分记为 0）
-          </span>
-        </div>
+        <ScoreFormula :result="result" />
 
         <div class="answer-section">
           <h2>作答明细（按输入项判定）</h2>
@@ -488,13 +456,6 @@ watch(
               </tbody>
             </table>
           </div>
-          <p class="answer-rule muted">
-            综合评分（满分 100 分）：<strong>得分 = 100 × 速度系数 × 准确系数</strong>。
-            速度系数由加权录入速度决定：数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7，空白不计；
-            加权录入速度 = 加权单位数 ÷ 用时（分钟），速度系数 = 1 − e<sup>−加权速度/800</sup>，超出目标字符数的部分不计入。
-            准确系数由正确率分档折算：正确率 ≤50% 为 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00，中间线性插值。
-            每个输入项独立判定对错，不再逐项加减分；计分项算到最后一个非空输入所在的输入项，其后的未完成项不计入正确率。
-          </p>
         </div>
 
         <div class="result-actions">
@@ -681,7 +642,7 @@ watch(
           <kbd>{{ col.header }}</kbd><template v-if="index < columns.length - 1"> → </template>
         </template>
          ：按 <kbd>Enter</kbd> 依次跳到下一列，在最后一列按 <kbd>Enter</kbd> 提交本行并进入下一行。
-        得分由速度与正确率综合评定（满分 100 分）：得分 = 100 × 速度系数 × 准确系数。加权录入速度按字符难度统计（数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7，空白不计），速度系数 = 1 − e<sup>−加权速度/800</sup>；准确系数按正确率分档折算，正确率 50% 及以下不得分。每个输入项只判定对错，不再逐项加减分；计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率。开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
+        得分按速度与正确率综合评定（满分 100 分），详见 <RouterLink to="/scoring">计分说明</RouterLink>。每个输入项只判定对错；开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
         <template v-if="allowRevision">
           当前允许退回修改：点击已完成题目的题号即可重新编辑该行，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
         </template>
@@ -691,7 +652,7 @@ watch(
         <template v-if="!showErrorHints">
           当前已关闭错误项提示：完成的行不显示对错颜色，提交后仍会正常判定对错并可在结果页查看明细。
         </template>
-        输入超过目标长度也可以提交，但该项按错误处理，超出目标字符数的部分不计入速度。
+        输入超过目标长度也可以提交，但该项按错误处理，超出目标长度的部分不计入速度。
       </p>
     </template>
 
@@ -783,7 +744,7 @@ watch(
 }
 
 .practice-table th {
-  text-align: left;
+  text-align: center;
   font-size: 0.8rem;
   color: var(--text-muted);
   font-weight: 600;
@@ -1026,29 +987,6 @@ kbd {
 
 .result-input.cell-ok .cell-points {
   font-weight: 700;
-}
-
-.answer-rule {
-  margin: 10px 0 0;
-  font-size: 0.84rem;
-}
-
-.score-formula {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 10px;
-  margin-top: 14px;
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: #f7f9fc;
-  font-size: 0.9rem;
-}
-
-.score-formula strong {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
 }
 
 .result-actions {

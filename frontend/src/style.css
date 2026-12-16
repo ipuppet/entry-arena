@@ -385,7 +385,7 @@ p {
 }
 
 .table th {
-  text-align: left;
+  text-align: center;
   font-weight: 600;
   color: var(--text-muted);
   font-size: 0.82rem;
@@ -536,6 +536,30 @@ p {
   font-size: 0.76rem;
   line-height: 1.45;
   color: var(--text-muted);
+}
+
+.score-formula {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 14px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f7f9fc;
+  font-size: 0.9rem;
+}
+
+.score-formula strong {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.score-formula .score-guide-link {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 0.82rem;
 }
 
 /* ---------------- Lists / empty ---------------- */

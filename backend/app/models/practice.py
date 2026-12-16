@@ -31,7 +31,8 @@ class PracticeSession(db.Model):
     # Snapshot of the selected column definitions for this attempt.
     columns = db.Column(db.JSON, nullable=False, default=list)
     # Set when this session is a competition attempt.  `raw_score` keeps the
-    # pre-threshold score; `score` is 0 when a competition threshold is missed.
+    # ungated composite score (0–100); `score` is 0 when a competition
+    # threshold is missed.
     competition_id = db.Column(
         db.Integer,
         db.ForeignKey("competitions.id", ondelete="SET NULL"),
@@ -49,6 +50,9 @@ class PracticeSession(db.Model):
     accuracy = db.Column(db.Float, nullable=False, default=0.0)
     speed_cpm = db.Column(db.Integer, nullable=False, default=0)
     total_chars = db.Column(db.Integer, nullable=False, default=0)
+    weighted_speed_cpm = db.Column(db.Float, nullable=False, default=0.0)
+    speed_factor = db.Column(db.Float, nullable=False, default=0.0)
+    accuracy_factor = db.Column(db.Float, nullable=False, default=0.0)
     threshold_met = db.Column(db.Boolean, nullable=False, default=True)
     duration_ms = db.Column(db.Integer, nullable=False, default=0)
     status = db.Column(db.String(16), nullable=False, default="in_progress")
@@ -102,6 +106,9 @@ class PracticeSession(db.Model):
             "accuracy": self.accuracy,
             "speed_cpm": self.speed_cpm,
             "total_chars": self.total_chars,
+            "weighted_speed_cpm": self.weighted_speed_cpm,
+            "speed_factor": self.speed_factor,
+            "accuracy_factor": self.accuracy_factor,
             "threshold_met": bool(self.threshold_met),
             "min_speed_cpm": self.min_speed_cpm,
             "min_accuracy": self.min_accuracy,
@@ -200,7 +207,5 @@ class PracticeAnswer(db.Model):
             "elapsed_ms": self.elapsed_ms,
             "answered": inputs is not None,
             "fields_correct": list(scoring_result.get("fields_correct") or []),
-            "field_points": list(scoring_result.get("field_points") or []),
             "fields_scored": list(scoring_result.get("fields_scored") or []),
-            "earned_points": list(scoring_result.get("earned_points") or []),
         }

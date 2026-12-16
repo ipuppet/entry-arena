@@ -10,6 +10,7 @@ import {
   formatAccuracy,
   formatDateTime,
   formatDuration,
+  formatFactor,
   formatScore,
   participantStatusLabel,
 } from '../utils/format'
@@ -521,10 +522,11 @@ onBeforeUnmount(stopRealtime)
       </div>
 
       <div class="threshold-note">
-        低于任一阈值，本次比赛得分记为 <strong>0 分</strong>（原始得分仍会保留供查看）。
-        正确率与练习算法一致：按<strong>计分项</strong>计算，最后一个非空输入之后的未完成项不计入；每个正确项按字符难度加权计分
-        <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
-        （空白不计分）；错误或留空项扣相同分值，可以扣成负分，最后一个非空输入之后的未完成项记 0 分（不加不扣）。
+        比赛得分与练习算法一致：满分 100 分，<strong>得分 = 100 × 速度系数 × 准确系数</strong>。
+        速度系数由加权录入速度（数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7，空白不计；超出目标字符数的部分不计入）
+        按 1 − e<sup>−加权速度/800</sup> 计算；准确系数由正确率（正确项 ÷ 计分项）分档折算：≤50% 为 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00，中间线性插值。
+        正确率的计分项算到最后一个非空输入所在的输入项，其后的未完成项不计入；每个输入项独立判定对错，不再逐项加减分。
+        低于最低录入速度（未加权的字符/分钟）或最低正确率任一阈值，本次比赛最终得分记为 <strong>0 分</strong>（原始分保留未计入门槛的综合得分供查看）。
       </div>
 
       <div class="card">
@@ -580,9 +582,22 @@ onBeforeUnmount(stopRealtime)
                     {{ formatScore(p.score) }}
                     <div v-if="p.score === 0 && p.raw_score > 0" class="muted small">未达阈值</div>
                   </td>
-                  <td class="num text-right">{{ formatScore(p.raw_score) }}</td>
-                  <td class="num text-right">{{ p.speed_cpm }}</td>
-                  <td class="num text-right">{{ formatAccuracy(p.accuracy) }}</td>
+                  <td
+                    class="num text-right"
+                    :title="`100 × ${formatFactor(p.speed_factor)} × ${formatFactor(p.accuracy_factor)}`"
+                  >
+                    {{ formatScore(p.raw_score) }}
+                  </td>
+                  <td class="num text-right">
+                    {{ p.speed_cpm }}
+                    <div class="muted small">
+                      加权速度 {{ formatScore(p.weighted_speed_cpm) }} · 系数 {{ formatFactor(p.speed_factor) }}
+                    </div>
+                  </td>
+                  <td class="num text-right">
+                    {{ formatAccuracy(p.accuracy) }}
+                    <div class="muted small">准确系数 {{ formatFactor(p.accuracy_factor) }}</div>
+                  </td>
                   <td class="num text-right">{{ p.correct_count }} / {{ p.answered_count }} / {{ p.total_count }}</td>
                   <td class="num text-right">{{ formatDuration(p.duration_ms) }}</td>
                 </template>

@@ -7,8 +7,10 @@ Business rules all live here so the HTTP layer stays thin:
 * Creator publishes (open) -> players join -> creator starts (running) ->
   every participant can start exactly one attempt session -> creator finishes.
 * The creator chooses which columns of the set are used (all by default).
-* A finished attempt is scored by ``scoring.apply_thresholds``: below the
-  minimum characters-per-minute or accuracy thresholds the effective score is 0.
+* A finished attempt gets the composite speed × accuracy score from
+  ``scoring.summarize``; ``scoring.apply_thresholds`` additionally zeroes the
+  effective score when the minimum characters-per-minute or accuracy
+  thresholds are missed (``raw_score`` keeps the ungated composite score).
 """
 
 from __future__ import annotations

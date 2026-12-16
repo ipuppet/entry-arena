@@ -158,7 +158,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>{{ isEdit ? '编辑比赛' : '新建比赛' }}</h1>
-        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），设置公开或私有、是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好），低于最低录入速度或最低正确率时，本次比赛得分记为 0 分。</p>
+        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），设置公开或私有、是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好）。比赛得分满分 100 分，由速度和正确率综合评定；低于最低录入速度或最低正确率时，本次比赛得分记为 0 分。</p>
       </div>
     </div>
 
@@ -268,7 +268,7 @@ onMounted(load)
             step="1"
             style="max-width: 240px"
           />
-          <div class="form-hint">0 表示不限制速度；按所选列输入的字符数统计，不计空白字符。</div>
+          <div class="form-hint">0 表示不限制速度；阈值按所选列输入的字符数统计，不计空白字符（未加权）。得分中的速度系数另按字符难度加权计算。</div>
         </div>
         <div class="form-row">
           <label class="form-label" for="comp-accuracy">最低正确率（%）</label>
@@ -292,7 +292,7 @@ onMounted(load)
       <div class="threshold-preview">
         <strong>当前阈值：</strong>
         速度 ≥ {{ Number(minSpeed) || 0 }} 字符/分钟，正确率 ≥
-        {{ formatAccuracy(cleanAccuracy()) }}；低于任一阈值，本次得分记为 0 分。
+        {{ formatAccuracy(cleanAccuracy()) }}；达到阈值后按「100 × 速度系数 × 准确系数」计分，低于任一阈值得分记为 0 分。
       </div>
 
       <p v-if="validation && (title || bankUuid)" class="form-error">{{ validation }}</p>

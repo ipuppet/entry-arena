@@ -303,17 +303,19 @@ def _finish_session_locked(
         answer.input_values = inputs
         answer.elapsed_ms = elapsed
 
-    # Score the whole attempt in row order.  Unsubmitted rows are included as
-    # blank placeholders so missing earlier cells can be deducted, while cells
-    # after the final entered content are left unfinished (0 points).
+    # Judge the whole attempt in row order.  Unsubmitted rows are included as
+    # blank placeholders so missing earlier cells count as wrong, while cells
+    # after the final entered content are left unfinished and excluded from
+    # accuracy.
     results: list[dict] = []
     for answer in sorted(session.answers, key=lambda row: row.seq):
         targets = list(answer.target_values or [])
         inputs, elapsed = submitted.get(answer.seq, ([""] * len(targets), None))
         results.append(scoring.evaluate(answer.seq, targets, inputs, elapsed))
 
-    # Scoring and statistics are per cell, so compute the total from the
-    # snapshotted rows and selected columns.
+    # Correctness is judged per cell, then aggregated into the whole-attempt
+    # composite score (speed factor × accuracy factor) from the snapshotted
+    # rows and selected columns.
     total_cells = len(session.answers) * len(session.columns or [])
     summary = scoring.summarize(results, total_cells, duration_ms)
     threshold_met = True
@@ -333,6 +335,9 @@ def _finish_session_locked(
         "accuracy",
         "speed_cpm",
         "total_chars",
+        "weighted_speed_cpm",
+        "speed_factor",
+        "accuracy_factor",
     ):
         setattr(session, key, summary[key])
     session.raw_score = summary["raw_score"]
@@ -348,6 +353,9 @@ def _finish_session_locked(
         participant.raw_score = session.raw_score
         participant.speed_cpm = session.speed_cpm
         participant.accuracy = session.accuracy
+        participant.weighted_speed_cpm = session.weighted_speed_cpm
+        participant.speed_factor = session.speed_factor
+        participant.accuracy_factor = session.accuracy_factor
         participant.duration_ms = session.duration_ms
         participant.answered_count = session.answered_count
         participant.correct_count = session.correct_count

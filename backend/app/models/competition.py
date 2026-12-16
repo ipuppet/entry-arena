@@ -154,6 +154,9 @@ class CompetitionParticipant(db.Model):
     raw_score = db.Column(db.Float, nullable=True)
     speed_cpm = db.Column(db.Integer, nullable=True)
     accuracy = db.Column(db.Float, nullable=True)
+    weighted_speed_cpm = db.Column(db.Float, nullable=True)
+    speed_factor = db.Column(db.Float, nullable=True)
+    accuracy_factor = db.Column(db.Float, nullable=True)
     duration_ms = db.Column(db.Integer, nullable=True)
     answered_count = db.Column(db.Integer, nullable=True)
     correct_count = db.Column(db.Integer, nullable=True)
@@ -173,6 +176,9 @@ class CompetitionParticipant(db.Model):
             "raw_score": self.raw_score,
             "speed_cpm": self.speed_cpm,
             "accuracy": self.accuracy,
+            "weighted_speed_cpm": self.weighted_speed_cpm,
+            "speed_factor": self.speed_factor,
+            "accuracy_factor": self.accuracy_factor,
             "duration_ms": self.duration_ms,
             "answered_count": self.answered_count,
             "correct_count": self.correct_count,

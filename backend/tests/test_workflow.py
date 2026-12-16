@@ -192,25 +192,34 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     )
     assert response.status_code == 200
     session = response.get_json()["session"]
-    # Scoring is per cell: row 1 contributes 2 correct cells, row 2 contributes
-    # 1 correct and 1 wrong cell (so 3/4 answered cells are correct). Points
-    # are difficulty-weighted: "张三"=28, "1250.50"=42, "李四"=28.
+    # Scoring is the whole-attempt composite score = 100 × speed_factor ×
+    # accuracy_factor.  Correctness is still judged per cell: row 1 contributes
+    # 2 correct cells, row 2 contributes 1 correct and 1 wrong cell (3/4).
+    # Typed weight units (speed only): 张三=28, 1250.50=42, 李四=28, 1.00=24.
     assert session["correct_count"] == 3
     assert session["wrong_count"] == 1
     assert session["answered_count"] == 4
     assert session["total_count"] == 4
-    assert session["raw_score"] == 7.4
+    assert session["score"] == 4.7
+    assert session["raw_score"] == 4.7
     assert session["accuracy"] == 0.75
+    assert session["accuracy_factor"] == 0.335
     assert session["total_chars"] == 15
     assert session["speed_cpm"] == 15
+    assert session["weighted_speed_cpm"] == 122.0
+    assert session["speed_factor"] == 0.1414
     assert [answer["fields_correct"] for answer in session["answers"]] == [
         [True, True],
         [True, False],
     ]
-    assert session["answers"][0]["field_points"] == [2.8, 4.2]
-    assert session["answers"][0]["earned_points"] == [2.8, 4.2]
-    assert session["answers"][1]["field_points"] == [2.8, 2.4]
-    assert session["answers"][1]["earned_points"] == [2.8, -2.4]
+    assert all(
+        "field_points" not in answer and "earned_points" not in answer
+        for answer in session["answers"]
+    )
+    assert [answer["fields_scored"] for answer in session["answers"]] == [
+        [True, True],
+        [True, True],
+    ]
     assert "is_correct" not in session["answers"][0]
 
     assert alice.delete(f"/api/banks/{bank['uuid']}").status_code == 200
@@ -280,9 +289,12 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     assert bob_result["speed_cpm"] == 15
     assert bob_result["threshold_met"] is True
     assert bob_result["correct_count"] == 4
-    # "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
-    assert bob_result["raw_score"] == 12.2
-    assert bob_result["score"] == 12.2
+    # Typed weight units: "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
+    assert bob_result["weighted_speed_cpm"] == 122.0
+    assert bob_result["speed_factor"] == 0.1414
+    assert bob_result["accuracy_factor"] == 1.0
+    assert bob_result["raw_score"] == 14.1
+    assert bob_result["score"] == 14.1
 
     alice_started = alice.post(f"/api/competitions/{comp_uuid}/sessions").get_json()
     _age_session(app, alice_started["session"]["uuid"], 60000)
@@ -301,7 +313,10 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四").
     assert alice_result["correct_count"] == 3
     assert alice_result["wrong_count"] == 1
-    assert alice_result["raw_score"] == 7.4
+    assert alice_result["weighted_speed_cpm"] == 122.0
+    assert alice_result["speed_factor"] == 0.1414
+    assert alice_result["accuracy_factor"] == 0.335
+    assert alice_result["raw_score"] == 4.7
     assert alice_result["accuracy"] == 0.75
     assert alice_result["threshold_met"] is False
     assert alice_result["score"] == 0
@@ -309,7 +324,8 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     detail = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
     ranked = [row for row in detail["leaderboard"] if row["status"] == "finished"]
     assert [row["user"]["username"] for row in ranked] == ["bob", "alice"]
-    assert [row["score"] for row in ranked] == [12.2, 0]
+    assert [row["score"] for row in ranked] == [14.1, 0]
+    assert [row["raw_score"] for row in ranked] == [14.1, 4.7]
     assert [row["rank"] for row in ranked] == [1, 2]
     assert bob.post(f"/api/competitions/{comp_uuid}/sessions").status_code == 409
 
@@ -398,16 +414,20 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert answer["input_values"] == inputs
     assert answer["target_values"] == ["张三", "11010119900307651X", "000123", "1250.50"]
     assert answer["fields_correct"] == [False, False, False, True]
-    assert answer["earned_points"] == [-2.8, -11.1, -3.6, 4.2]
-    assert result["raw_score"] == -13.3
+    # Wrong cells cost accuracy, not points: 1/4 correct → accuracy_factor 0.
+    assert "earned_points" not in answer
+    assert result["raw_score"] == 0.0
+    assert result["score"] == 0.0
     assert result["correct_count"] == 1
     assert result["wrong_count"] == 3
     assert result["answered_count"] == 4
     assert result["accuracy"] == 0.25
+    assert result["accuracy_factor"] == 0.0
     # Overlong input is counted for speed only up to the target's non-whitespace
-    # length, so garbage cannot inflate characters-per-minute.
+    # length (and weight units), so garbage cannot inflate speed.
     assert result["total_chars"] == 2 + 18 + 6 + 7
     assert result["speed_cpm"] == 33
+    assert result["weighted_speed_cpm"] == 217.0
     # The SQL-looking input was stored as data and did not touch any table.
     with app.app_context():
         assert db.session.query(User).count() == 2
@@ -429,18 +449,20 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     result = response.get_json()["session"]
     assert result["answers"][0]["input_values"] == [too_long]
     assert result["answers"][0]["fields_correct"] == [False]
-    assert result["answers"][0]["earned_points"] == [-4.2]
-    assert result["raw_score"] == -4.2
-    assert result["score"] == -4.2
+    assert "earned_points" not in result["answers"][0]
+    assert result["raw_score"] == 0.0
+    assert result["score"] == 0.0
     assert result["total_chars"] == 7
+    assert result["weighted_speed_cpm"] == 42.0
+    assert result["accuracy_factor"] == 0.0
 
 
-def test_signed_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
+def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
     alice, _, bank = _approved_bank(app, make_user)
     keys = _keys(bank)
 
-    # A wrong cell deducts its full value.  The blank after it is trailing
-    # unfinished content and adds neither deduction nor score.
+    # A wrong cell lowers accuracy.  The blank after it is trailing unfinished
+    # content and stays out of the accuracy denominator.
     started = alice.post(
         "/api/practice/sessions",
         json={"bank_uuid": bank["uuid"], "column_keys": [keys["姓名"], keys["证件号码"]]},
@@ -453,22 +475,22 @@ def test_signed_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
     )
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
-    assert result["raw_score"] == -2.8
-    assert result["score"] == -2.8
+    assert result["raw_score"] == 0.0
+    assert result["score"] == 0.0
     assert result["correct_count"] == 0
     assert result["wrong_count"] == 1
     assert result["answered_count"] == 1
     assert result["accuracy"] == 0.0
     assert result["answers"][0]["fields_correct"] == [False, False]
     assert result["answers"][0]["fields_scored"] == [True, False]
-    assert result["answers"][0]["earned_points"] == [-2.8, 0]
+    assert "earned_points" not in result["answers"][0]
     # The unattempted second row is entirely outside the scoring scope.
     assert result["answers"][1]["fields_scored"] == [False, False]
-    assert result["answers"][1]["earned_points"] == [0, 0]
     assert "is_correct" not in result["answers"][0]
 
-    # A blank before later entered content is in scope and deducts; correct
-    # cells still earn.  "张三" is 2.8, the remaining three cells are 18.9.
+    # A blank before later entered content is in scope and wrong; the other
+    # three cells are correct (3/4 = 0.75 accuracy).  Typed weight units:
+    # 0 + 111 ("11010119900307651X") + 36 ("000123") + 42 ("1250.50") = 189.
     started = alice.post(
         "/api/practice/sessions",
         json={"bank_uuid": bank["uuid"], "column_keys": [keys["姓名"], keys["证件号码"], keys["账号"], keys["金额"]]},
@@ -482,8 +504,13 @@ def test_signed_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
     assert result["answers"][0]["fields_scored"] == [True, True, True, True]
-    assert result["answers"][0]["earned_points"] == [-2.8, 11.1, 3.6, 4.2]
-    assert result["raw_score"] == 16.1
+    assert "earned_points" not in result["answers"][0]
+    assert result["total_chars"] == 31
+    assert result["speed_cpm"] == 31
+    assert result["weighted_speed_cpm"] == 189.0
+    assert result["speed_factor"] == 0.2104
+    assert result["accuracy_factor"] == 0.335
+    assert result["raw_score"] == 7.0
     assert result["correct_count"] == 3
     assert result["wrong_count"] == 1
     assert result["answered_count"] == 4

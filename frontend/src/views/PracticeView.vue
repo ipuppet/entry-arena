@@ -6,10 +6,10 @@ import { usePracticeStore } from '../stores/practice'
 import { useAuthStore } from '../stores/auth'
 import { notify } from '../notify'
 import {
-  cellPoints,
   countCharacters,
   formatAccuracy,
   formatDuration,
+  formatFactor,
   formatScore,
 } from '../utils/format'
 
@@ -216,7 +216,7 @@ async function finish(manual = true) {
     const left = practice.total - practice.answeredCount
     if (
       !window.confirm(
-        `还有 ${left} 题未作答。结束前最后输入项之后的内容记 0 分；此前已填错的项和留空项按应得分值扣分。确定结束并提交吗？`
+        `还有 ${left} 题未作答。计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率；此前已填错的项和留空项会记为错误项。确定结束并提交吗？`
       )
     )
       return
@@ -299,11 +299,10 @@ function cellResultClass(a, index) {
 }
 
 function cellResultText(a, index) {
-  if (!fieldScored(a, index)) return '未完成 · 0 分'
-  const points = formatScore(a.field_points?.[index] ?? 0)
-  if (a.fields_correct?.[index]) return `正确 +${points} 分`
+  if (!fieldScored(a, index)) return '未完成'
+  if (a.fields_correct?.[index]) return '正确'
   const reason = isBlankValue(a.input_values?.[index]) ? '留空' : '错误'
-  return `${reason} · -${points} 分`
+  return reason
 }
 
 let stopRouteWatch = null
@@ -391,7 +390,7 @@ watch(
           </div>
           <div class="result-score">
             <span class="score-num">{{ formatScore(result.score) }}</span>
-            <span class="score-label">分</span>
+            <span class="score-label">/ 100 分</span>
           </div>
         </div>
 
@@ -409,7 +408,18 @@ watch(
         <div class="stat-grid">
           <div class="stat-card">
             <div class="label">正确率</div>
-            <div class="value">{{ formatAccuracy(result.accuracy) }}</div>
+            <div class="value">
+              {{ formatAccuracy(result.accuracy) }}
+              <small>准确系数 {{ formatFactor(result.accuracy_factor) }}</small>
+            </div>
+          </div>
+          <div class="stat-card">
+            <div class="label">速度系数</div>
+            <div class="value">{{ formatFactor(result.speed_factor) }}</div>
+          </div>
+          <div class="stat-card">
+            <div class="label">加权录入速度</div>
+            <div class="value">{{ formatScore(result.weighted_speed_cpm) }} <small>加权单位/分</small></div>
           </div>
           <div class="stat-card">
             <div class="label">录入速度</div>
@@ -420,17 +430,24 @@ watch(
             <div class="value">{{ formatDuration(result.duration_ms) }}</div>
           </div>
           <div class="stat-card">
-            <div class="label">总项数</div>
-            <div class="value">{{ result.total_count }}</div>
-          </div>
-          <div class="stat-card">
-            <div class="label">计分项</div>
-            <div class="value">{{ result.answered_count }}</div>
+            <div class="label">计分项 / 总项数</div>
+            <div class="value">{{ result.answered_count }} / {{ result.total_count }}</div>
           </div>
           <div class="stat-card">
             <div class="label">正确 / 错误或留空（项）</div>
             <div class="value">{{ result.correct_count }} / {{ result.wrong_count }}</div>
           </div>
+        </div>
+
+        <div class="score-formula">
+          <span class="muted">综合得分 = 100 × 速度系数 × 准确系数</span>
+          <strong>
+            100 × {{ formatFactor(result.speed_factor) }} × {{ formatFactor(result.accuracy_factor) }}
+            ≈ {{ formatScore(result.raw_score) }}
+          </strong>
+          <span v-if="result.competition && !result.threshold_met" class="muted">
+            （未达比赛阈值，最终得分记为 0）
+          </span>
         </div>
 
         <div class="answer-section">
@@ -455,7 +472,6 @@ watch(
                     class="num"
                   >
                     {{ a.target_values?.[index] }}
-                    <small class="target-points">{{ formatScore(cellPoints(a.target_values?.[index])) }} 分</small>
                   </td>
                   <td
                     v-for="(col, index) in columns"
@@ -481,9 +497,11 @@ watch(
             </table>
           </div>
           <p class="answer-rule muted">
-            每个输入项独立判定：按字符难度加权计分，
-            <strong>数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分</strong>
-            （空白不计分）。正确项得应得分值；错误或留空项扣相同的分值，可以扣成负分；最后一个非空输入之后尚未完成的内容记 0 分（不加不扣）。
+            综合评分（满分 100 分）：<strong>得分 = 100 × 速度系数 × 准确系数</strong>。
+            速度系数由加权录入速度决定：数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7，空白不计；
+            加权录入速度 = 加权单位数 ÷ 用时（分钟），速度系数 = 1 − e<sup>−加权速度/800</sup>，超出目标字符数的部分不计入。
+            准确系数由正确率分档折算：正确率 ≤50% 为 0，60% → 0.06，70% → 0.22，80% → 0.45，90% → 0.70，95% → 0.85，98% → 0.95，100% → 1.00，中间线性插值。
+            每个输入项独立判定对错，不再逐项加减分；计分项算到最后一个非空输入所在的输入项，其后的未完成项不计入正确率。
           </p>
         </div>
 
@@ -559,7 +577,7 @@ watch(
       <div v-if="session.competition" class="threshold-bar card">
         <span>最低录入速度 <strong>{{ session.min_speed_cpm }}</strong> 字符/分钟</span>
         <span>最低正确率 <strong>{{ formatAccuracy(session.min_accuracy) }}</strong></span>
-        <span class="muted small">低于任一阈值，本次比赛得分记为 0 分</span>
+        <span class="muted small">得分按速度与正确率综合评定（满分 100 分）；低于任一阈值，本次比赛得分记为 0 分</span>
       </div>
 
       <div class="card practice-table-card">
@@ -671,7 +689,7 @@ watch(
           <kbd>{{ col.header }}</kbd><template v-if="index < columns.length - 1"> → </template>
         </template>
          ：按 <kbd>Enter</kbd> 依次跳到下一列，在最后一列按 <kbd>Enter</kbd> 提交本行并进入下一行。
-        每个输入项独立评分，按字符难度加权计分（数字/标点 0.6 分，小写字母 0.7 分，大写字母/符号 0.9 分，汉字等其他文字 1.4 分，其余字符 0.7 分，空白不计分）：正确项得应得分值，错误或留空项扣相同分值（可扣成负分）；从最后一个非空输入之后开始，后续未完成的内容记 0 分（不加不扣）。开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
+        得分由速度与正确率综合评定（满分 100 分）：得分 = 100 × 速度系数 × 准确系数。加权录入速度按字符难度统计（数字/标点 6、小写字母 7、大写字母/符号 9、汉字等其他文字 14、其余字符 7，空白不计），速度系数 = 1 − e<sup>−加权速度/800</sup>；准确系数按正确率分档折算，正确率 50% 及以下不得分。每个输入项只判定对错，不再逐项加减分；计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率。开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
         <template v-if="allowRevision">
           当前允许退回修改：点击已完成题目的题号即可重新编辑该行，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
         </template>
@@ -679,9 +697,9 @@ watch(
           当前不允许退回修改：每行提交后不能再编辑。
         </template>
         <template v-if="!showErrorHints">
-          当前已关闭错误项提示：完成的行不显示对错颜色，提交后仍会正常计分并可在结果页查看明细。
+          当前已关闭错误项提示：完成的行不显示对错颜色，提交后仍会正常判定对错并可在结果页查看明细。
         </template>
-        输入超过目标长度也可以提交，但该项按错误处理并扣除应得分值。
+        输入超过目标长度也可以提交，但该项按错误处理，超出目标字符数的部分不计入速度。
       </p>
     </template>
 
@@ -990,7 +1008,6 @@ kbd {
   vertical-align: top;
 }
 
-.target-points,
 .cell-points {
   display: block;
   margin-top: 2px;
@@ -1028,6 +1045,24 @@ kbd {
 .answer-rule {
   margin: 10px 0 0;
   font-size: 0.84rem;
+}
+
+.score-formula {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f7f9fc;
+  font-size: 0.9rem;
+}
+
+.score-formula strong {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .result-actions {

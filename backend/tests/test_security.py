@@ -290,6 +290,11 @@ def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
     assert 59000 <= result["duration_ms"] <= 61000
     assert result["speed_cpm"] == 5
     assert result["accuracy"] == 1.0  # normal practice excludes unanswered rows
+    assert result["weighted_speed_cpm"] == 46.0  # 张三 28 + 123 18
+    assert result["speed_factor"] == 0.0559
+    assert result["accuracy_factor"] == 1.0
+    assert result["raw_score"] == 5.6
+    assert result["score"] == 5.6
 
     # Overlong input is accepted, scores zero for that cell, and cannot
     # inflate the speed metric beyond the target length.
@@ -303,13 +308,17 @@ def test_session_quotas_stale_cleanup_and_server_duration(app, make_user):
     result = bad.get_json()["session"]
     assert result["answers"][0]["input_values"] == ["张" * 30, "123"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert result["answers"][0]["earned_points"] == [-2.8, 1.8]
-    assert result["raw_score"] == -1.0
+    assert "earned_points" not in result["answers"][0]
+    # 50% accuracy earns no composite score, regardless of speed.
+    assert result["raw_score"] == 0.0
+    assert result["score"] == 0.0
+    assert result["accuracy_factor"] == 0.0
     assert result["correct_count"] == 1
     assert result["wrong_count"] == 1
     assert result["accuracy"] == 0.5
     assert result["total_chars"] == 5
     assert result["speed_cpm"] == 5
+    assert result["weighted_speed_cpm"] == 46.0
 
 
 def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
@@ -372,8 +381,10 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["answered_count"] == 2
     assert result["accuracy"] == 1.0
     assert result["threshold_met"] is True
-    assert result["score"] == 4.6
-    assert result["raw_score"] == 4.6
+    assert result["accuracy_factor"] == 1.0
+    assert result["speed_factor"] == 0.0559
+    assert result["score"] == 5.6
+    assert result["raw_score"] == 5.6
     assert result["duration_ms"] >= 59000
 
     # An overlong wrong cell can still be submitted; it scores 0 and the
@@ -389,9 +400,10 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert bad.status_code == 200, bad.get_json()
     result = bad.get_json()["session"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert result["answers"][0]["earned_points"] == [-2.8, 1.8]
-    assert result["raw_score"] == -1.0
+    assert "earned_points" not in result["answers"][0]
+    assert result["raw_score"] == 0.0
     assert result["accuracy"] == 0.5
+    assert result["accuracy_factor"] == 0.0
     assert result["threshold_met"] is False
     assert result["score"] == 0
     assert alice.post(f"/api/competitions/{comp_uuid}/finish").status_code == 200

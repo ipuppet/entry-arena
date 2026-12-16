@@ -1,31 +1,42 @@
-"""Pure scoring rules shared by practice and competition sessions.
+"""Composite speed × accuracy scoring shared by practice and competition.
 
 Kept free of Flask/SQLAlchemy so HTTP routes, CLI and tests all exercise the
-exact same judgement, speed and threshold calculation.
+exact same judgement, speed and score calculation.
 
-Scoring rules:
-- Every cell is judged on its own; there is no row-level correct/wrong flag.
-- A correct cell earns difficulty-weighted points for each non-whitespace
-  character in its target.  The relative weights are 6 for digits/punctuation,
-  7 for lowercase letters, 9 for uppercase letters/symbols, 14 for CJK and
-  other letters and 7 for remaining characters; 10 weight units equal 1 point,
-  so a character is worth 0.6 / 0.7 / 0.9 / 1.4 points respectively.
-- A wrong or blank cell before the last entered content deducts the same
-  difficulty-weighted points, so a score may become negative.
-- Cells after the last non-whitespace input are unfinished and score 0
-  (neither earn nor deduct).  A submitted row can therefore end with unscored
-  trailing blanks.
+Score model (variant A)::
+
+    score = 100 × S × F(accuracy)
+
+* ``accuracy`` is cell-based: correct cells ÷ in-scope cells.  Cells up to and
+  including the last cell containing non-whitespace input are in scope; the
+  trailing unfinished cells are excluded (the same cutoff as before).
+* ``F`` is a piecewise-linear *accuracy factor* (:data:`ACCURACY_FACTOR_ANCHORS`).
+  It stays close to 1 for near-perfect attempts, falls sharply below that and
+  reaches 0 at 50% accuracy.
+* ``S`` is a saturating *speed factor*: ``1 − exp(−weighted_speed / SPEED_SCALE)``.
+  ``weighted_speed`` is the number of difficulty-weighted characters typed per
+  minute.  It reuses the character difficulty weights (digit/punctuation 6,
+  lowercase 7, uppercase/symbol 9, CJK/other letters 14, remaining 7) so
+  numeric and CJK content are measured on one scale.  Each cell counts at most
+  the target's weight units, so overlong garbage cannot inflate speed.
+* There is deliberately **no per-cell or per-row score** any more.  The weight
+  units only feed the speed factor; the whole attempt gets one composite score
+  in ``[0, 100]`` and can never be negative.
+
+Competition thresholds (``min_speed_cpm`` / ``min_accuracy``) remain as an
+additional hard gate in :func:`apply_thresholds`: missing either makes the
+effective ``score`` 0 while ``raw_score`` keeps the ungated composite score.
 """
 
 from __future__ import annotations
 
+import math
 import unicodedata
 
 
-# Relative weight units per character, grouped by input difficulty.  Scores
-# are the weighted sum divided by ``SCORE_UNIT`` so the magnitudes stay small
-# for long question sets while the ratios between character types are
-# unchanged.  Working in integer units keeps one-decimal scores exact.
+# Relative weight units per character, grouped by input difficulty.  These
+# units now only measure typing work for the speed factor (they are no longer
+# converted to points); keeping them as integers avoids float drift.
 CHARACTER_WEIGHT_UNITS = {
     "digit": 6,        # 0-9 and other decimal digits: fast on a numeric row
     "lower": 7,        # lowercase letters
@@ -36,9 +47,27 @@ CHARACTER_WEIGHT_UNITS = {
     "other": 7,
 }
 
-# Weight units per point.  Scores are reported with one decimal place
-# (0.6 / 0.7 / 0.9 / 1.4 points per character).
-SCORE_UNIT = 10
+# Speed factor saturation scale, in weighted units per minute.  At
+# ``SPEED_SCALE_UNITS`` the factor is 1 − 1/e ≈ 0.632; it approaches 1 for
+# faster attempts (800 units/min ≈ 133 digits/min or ~57 CJK chars/min).
+SPEED_SCALE_UNITS = 800.0
+
+# Piecewise-linear accuracy-factor anchors (accuracy → factor), sorted by
+# accuracy.  Accuracy below 0.5 scores 0; 0.9 keeps 70%; only near-perfect
+# attempts keep (almost) the full speed factor.
+ACCURACY_FACTOR_ANCHORS = (
+    (0.00, 0.00),
+    (0.50, 0.00),
+    (0.60, 0.06),
+    (0.70, 0.22),
+    (0.80, 0.45),
+    (0.90, 0.70),
+    (0.95, 0.85),
+    (0.98, 0.95),
+    (1.00, 1.00),
+)
+
+MAX_SCORE = 100.0
 
 
 def _count_chars(value) -> int:
@@ -52,7 +81,7 @@ def _has_content(value) -> bool:
 
 
 def _char_weight_units(char: str) -> int:
-    """Relative weight units for one character (see SCORE_UNIT)."""
+    """Relative typing-difficulty weight units for one character."""
     if not char or char.isspace():
         return 0
     category = unicodedata.category(char)
@@ -71,100 +100,80 @@ def _char_weight_units(char: str) -> int:
     return CHARACTER_WEIGHT_UNITS["other"]
 
 
-def units_to_points(units: int) -> float:
-    """Convert integer weight units into the displayed one-decimal score."""
-    return round(units / SCORE_UNIT, 1)
+def weight_units(value) -> int:
+    """Sum of difficulty weight units of all non-whitespace characters."""
+    return sum(_char_weight_units(char) for char in str(value or ""))
 
 
-def char_points(char: str) -> float:
-    """Points for one character, based on how hard it is to type.
+def accuracy_factor(accuracy: float) -> float:
+    """Piecewise-linear accuracy factor in ``[0, 1]``.
 
-    Classification uses Unicode general categories so full-width digits and
-    non-CJK scripts are handled consistently instead of relying on a hard-coded
-    range of Chinese characters.  Whitespace adds no points.
+    ``accuracy`` is clamped to ``[0, 1]``.  The function interpolates between
+    :data:`ACCURACY_FACTOR_ANCHORS`, so it is continuous and monotonically
+    non-decreasing; accuracy at or below 0.5 yields 0.
     """
-    return units_to_points(_char_weight_units(char))
+    a = max(0.0, min(1.0, float(accuracy or 0.0)))
+    anchors = ACCURACY_FACTOR_ANCHORS
+    if a <= anchors[0][0]:
+        return anchors[0][1]
+    for (a0, f0), (a1, f1) in zip(anchors, anchors[1:]):
+        if a <= a1:
+            if a1 <= a0:
+                return f1
+            return f0 + (f1 - f0) * (a - a0) / (a1 - a0)
+    return anchors[-1][1]
 
 
-def cell_points(target) -> float:
-    """Points earned by a fully correct cell, weighted by typing difficulty.
-
-    Each non-whitespace character is scored individually (see
-    :func:`char_points`); the target must be entered exactly to earn points.
-    The same amount is deducted when an in-scope cell is wrong or blank.
-    """
-    units = sum(_char_weight_units(char) for char in str(target or ""))
-    return units_to_points(units)
-
-
-def _field_points_to_units(field_points: list) -> list[int]:
-    return [int(round(float(points or 0) * SCORE_UNIT)) for points in field_points]
+def speed_factor(weighted_speed_cpm: float) -> float:
+    """Saturating speed factor in ``[0, 1)`` for weighted units per minute."""
+    value = max(0.0, float(weighted_speed_cpm or 0.0))
+    return 1.0 - math.exp(-value / SPEED_SCALE_UNITS)
 
 
 def apply_attempt_scope(results: list[dict]) -> list[dict]:
-    """Apply the last-entered cutoff and signed scoring to per-row results.
+    """Apply the last-entered cutoff to per-row results.
 
     ``results`` are ordered by ``seq``.  Locate the final non-whitespace input
-    across all rows/cells.  Every cell up to and including it is in scope:
-    correct earns its field value, wrong or blank deducts it.  Every cell after
-    it is unfinished and contributes exactly 0.  This function updates each
-    result with ``fields_scored`` and signed ``earned_points``, then returns
-    the results in sequence order.
+    across all rows/cells.  Every cell up to and including it is in scope
+    (``fields_scored=True``); every cell after it is unfinished and excluded
+    from accuracy.  This function updates each result with ``fields_scored``
+    and returns the results in sequence order.
     """
     ordered = sorted(results, key=lambda item: item.get("seq", 0))
     last_row = -1
     last_field = -1
     for row_index, result in enumerate(ordered):
-        field_points = result.get("field_points") or []
         inputs = result.get("input_values") or []
-        width = max(len(field_points), len(inputs))
-        for field_index in range(width):
-            value = inputs[field_index] if field_index < len(inputs) else ""
+        for field_index, value in enumerate(inputs):
             if _has_content(value):
                 last_row = row_index
                 last_field = field_index
 
     for row_index, result in enumerate(ordered):
-        field_points = list(result.get("field_points") or [])
-        correct = list(result.get("fields_correct") or [])
-        width = len(field_points)
-        if len(correct) < width:
-            correct.extend([False] * (width - len(correct)))
+        fields = result.get("fields_correct") or []
+        inputs = result.get("input_values") or []
+        width = max(len(fields), len(inputs))
         if row_index < last_row:
             scored = [True] * width
         elif row_index == last_row:
             scored = [index <= last_field for index in range(width)]
         else:
             scored = [False] * width
-
-        earned_units: list[int] = []
-        for index, units in enumerate(_field_points_to_units(field_points)):
-            if not scored[index]:
-                earned_units.append(0)
-            elif index < len(correct) and correct[index]:
-                earned_units.append(units)
-            else:
-                earned_units.append(-units)
-
         result["fields_scored"] = scored
-        result["earned_points"] = [units_to_points(units) for units in earned_units]
-        result["points"] = units_to_points(sum(earned_units))
     return ordered
 
 
 def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = None) -> dict:
-    """Judge the cells of one question row independently.
+    """Judge one question row's cells independently.
 
-    There is deliberately no row-level correct/wrong result.  ``fields_correct``
-    records each cell; ``field_points`` is the difficulty-weighted value a
-    correct cell is worth; ``fields_scored`` marks the cells at or before the
-    last non-whitespace input in this row.  In-scope wrong/blank cells earn the
-    negative of ``field_points``; trailing blank cells earn 0.  String
-    comparison keeps leading zeros and letter case.  ``chars`` counts the
-    non-whitespace characters typed in the row and feeds characters-per-minute.
-    For each cell the counted characters are capped at the target's
-    non-whitespace length, so submitting an overlong wrong value is allowed but
-    cannot inflate speed.
+    There is deliberately no row-level correct/wrong result and no per-cell
+    score any more.  ``fields_correct`` records each cell (strict string
+    equality, keeping leading zeros and case); ``fields_scored`` marks the
+    cells at or before the last non-whitespace input in the whole attempt
+    (filled in by :func:`apply_attempt_scope`).  ``chars`` counts typed
+    non-whitespace characters and ``weighted_units`` their difficulty weight;
+    both are capped per cell at the target's corresponding size so an overlong
+    wrong value cannot inflate speed.
     """
     target_values = [str(value or "") for value in (targets or [])]
     input_values = [str(value or "") for value in (inputs or [])]
@@ -172,23 +181,21 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         index < len(input_values) and input_values[index] == target
         for index, target in enumerate(target_values)
     ]
-    field_units = [
-        sum(_char_weight_units(char) for char in target) for target in target_values
-    ]
-    field_points = [units_to_points(units) for units in field_units]
     chars = sum(
         min(_count_chars(value), _count_chars(target))
+        for value, target in zip(input_values, target_values)
+    )
+    weighted_units = sum(
+        min(weight_units(value), weight_units(target))
         for value, target in zip(input_values, target_values)
     )
     result = {
         "seq": seq,
         "fields_correct": fields_correct,
-        "field_points": field_points,
         "fields_scored": [],
-        "earned_points": [],
-        "points": 0.0,
         "elapsed_ms": elapsed_ms,
         "chars": chars,
+        "weighted_units": weighted_units,
         "input_values": input_values,
     }
     apply_attempt_scope([result])
@@ -200,24 +207,22 @@ def summarize(
     total_count: int,
     duration_ms: int = 0,
 ) -> dict:
-    """Aggregate cell results into session counters.
+    """Aggregate row results into the whole-attempt composite score.
 
     ``results`` should cover every session answer row (unsubmitted rows may
     use blank inputs) so the last-entered cutoff is computed over the whole
-    attempt.  Scoring and statistics are per cell, never per row.
-    ``total_count`` is the total number of answer cells.  ``answered_count``
-    counts cells inside the scoring scope (through the last entered content);
-    trailing unfinished cells are excluded from both accuracy and score.
-    ``wrong_count`` includes wrong and blank in-scope cells, so
-    ``answered_count = correct_count + wrong_count``.  Accuracy is correct
-    cells divided by in-scope cells.  Signed ``earned_points`` may make
-    ``raw_score`` negative.  Speed is non-whitespace typed characters per
-    minute, rounded to the nearest integer, using a server-derived duration.
+    attempt.  ``answered_count`` counts in-scope cells (through the last
+    entered content); trailing unfinished cells are excluded from accuracy.
+    ``accuracy = correct_count / answered_count``.  ``speed_cpm`` is plain
+    non-whitespace characters per minute; ``weighted_speed_cpm`` is the
+    difficulty-weighted variant used by the speed factor.  Durations are
+    server-derived; a zero duration yields a zero speed factor and score 0.
     """
     ordered = apply_attempt_scope([dict(result) for result in results])
     correct = 0
     answered = 0
-    raw_units = 0
+    total_chars = 0
+    weighted_units = 0
     for result in ordered:
         scored = result.get("fields_scored") or []
         fields = result.get("fields_correct") or []
@@ -227,14 +232,20 @@ def summarize(
             for index, ok in enumerate(fields)
             if index < len(scored) and scored[index] and ok
         )
-        raw_units += sum(
-            int(round(points * SCORE_UNIT)) for points in result["earned_points"]
-        )
+        total_chars += int(result.get("chars", 0))
+        # Cells outside the scoring scope have blank inputs, so their
+        # weighted units are 0 and summing all rows is equivalent to summing
+        # only in-scope cells.
+        weighted_units += int(result.get("weighted_units", 0))
     wrong = answered - correct
     accuracy = round(correct / answered, 4) if answered else 0.0
-    total_chars = sum(int(result.get("chars", 0)) for result in ordered)
     speed_cpm = int(round(total_chars * 60000 / duration_ms)) if duration_ms > 0 else 0
-    raw_score = units_to_points(raw_units)
+    weighted_speed_cpm = (
+        round(weighted_units * 60000 / duration_ms, 1) if duration_ms > 0 else 0.0
+    )
+    speed_f = round(speed_factor(weighted_speed_cpm), 4)
+    accuracy_f = round(accuracy_factor(accuracy), 4)
+    raw_score = round(MAX_SCORE * speed_f * accuracy_f, 1)
     return {
         "total_count": total_count,
         "answered_count": answered,
@@ -246,16 +257,19 @@ def summarize(
         "accuracy_denominator": answered,
         "speed_cpm": speed_cpm,
         "total_chars": total_chars,
+        "weighted_units": weighted_units,
+        "weighted_speed_cpm": weighted_speed_cpm,
+        "speed_factor": speed_f,
+        "accuracy_factor": accuracy_f,
     }
 
 
 def apply_thresholds(summary: dict, min_speed_cpm, min_accuracy) -> dict:
     """Competition gate: below either threshold the effective score is 0.
 
-    ``raw_score`` is preserved so results can still explain what was earned
-    (or deducted) before the gate.  Missing thresholds are treated as 0
-    (always met).  A negative raw score is still valid when the thresholds are
-    met.
+    ``raw_score`` is the ungated composite score (already in [0, 100]) and is
+    preserved so results can still explain what the formula produced before
+    the gate.  Missing thresholds are treated as 0 (always met).
     """
     speed = int(summary.get("speed_cpm") or 0)
     accuracy = float(summary.get("accuracy") or 0.0)

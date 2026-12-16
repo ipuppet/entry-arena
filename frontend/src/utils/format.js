@@ -28,8 +28,8 @@ export function countCharacters(value) {
 
 /**
  * Relative weight units per character, mirrored from
- * backend/app/services/scoring.py.  Ten units equal one point, so the ratios
- * between character types stay the same while scores stay small.
+ * backend/app/services/scoring.py.  They measure typing difficulty for the
+ * weighted speed factor — they are no longer converted into points.
  */
 export function characterWeightUnits(char) {
   if (!char || /\s/u.test(char)) return 0
@@ -42,22 +42,18 @@ export function characterWeightUnits(char) {
   return 7
 }
 
-const SCORE_UNIT = 10
-
-/** Format a one-decimal score without trailing zeros (2.8, 3, 0). */
+/** Format a one-decimal score without trailing zeros (14.1, 3, 0). */
 export function formatScore(value) {
   const n = Number(value || 0)
   if (!Number.isFinite(n)) return '0'
   return String(Math.round(n * 10) / 10)
 }
 
-/** Points earned by a fully correct cell (weighted units / 10). */
-export function cellPoints(value) {
-  const units = Array.from(String(value ?? '')).reduce(
-    (sum, char) => sum + characterWeightUnits(char),
-    0
-  )
-  return Math.round((units / SCORE_UNIT) * 10) / 10
+/** Format a 0–1 factor (speed_factor / accuracy_factor) as a percentage. */
+export function formatFactor(value) {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n)) return '0.0%'
+  return `${(Math.round(n * 1000) / 10).toFixed(1)}%`
 }
 
 export function columnsText(columns) {

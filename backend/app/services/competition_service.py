@@ -37,6 +37,7 @@ from app.utils import ApiError, clean_text, paginated, resolve_columns, utcnow
 
 MAX_SPEED_CPM = 30000
 MAX_COUNTDOWN_SECONDS = 24 * 60 * 60
+DEFAULT_MIN_COMPLETION_RATE = 0.8
 JOIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 JOIN_CODE_LENGTH = 8
 
@@ -95,6 +96,23 @@ def _clean_min_accuracy(value) -> float:
         raise ApiError("VALIDATION_ERROR", "最低正确率必须是有限数值", 400)
     if value < 0 or value > 1:
         raise ApiError("VALIDATION_ERROR", "最低正确率必须是 0–1 之间的小数（如 0.9 表示 90%）", 400)
+    return round(value, 4)
+
+
+def _clean_min_completion_rate(value) -> float:
+    if value is None:
+        return DEFAULT_MIN_COMPLETION_RATE
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ApiError("VALIDATION_ERROR", "最低完成度必须是 0–1 之间的小数", 400)
+    value = float(value)
+    if not math.isfinite(value):
+        raise ApiError("VALIDATION_ERROR", "最低完成度必须是有限数值", 400)
+    if value < 0 or value > 1:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            "最低完成度必须是 0–1 之间的小数（如 0.8 表示 80%）",
+            400,
+        )
     return round(value, 4)
 
 
@@ -383,6 +401,9 @@ def _create_competition_locked(user: User, data: dict) -> Competition:
         columns=columns,
         min_speed_cpm=_clean_min_speed(data.get("min_speed_cpm")),
         min_accuracy=_clean_min_accuracy(data.get("min_accuracy")),
+        min_completion_rate=_clean_min_completion_rate(
+            data.get("min_completion_rate")
+        ),
         show_error_hints=_clean_optional_bool(
             data.get("show_error_hints"), "show_error_hints"
         ),
@@ -417,6 +438,10 @@ def _update_competition_locked(comp: Competition, user: User, data: dict) -> Com
         comp.min_speed_cpm = _clean_min_speed(data["min_speed_cpm"])
     if "min_accuracy" in data:
         comp.min_accuracy = _clean_min_accuracy(data["min_accuracy"])
+    if "min_completion_rate" in data:
+        comp.min_completion_rate = _clean_min_completion_rate(
+            data["min_completion_rate"]
+        )
     if "show_error_hints" in data:
         comp.show_error_hints = _clean_optional_bool(
             data["show_error_hints"], "show_error_hints"

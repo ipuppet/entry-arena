@@ -396,6 +396,9 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
             "bank_uuid": bank["uuid"],
             "min_speed_cpm": 1,
             "min_accuracy": 0.9,
+            # This case exercises the speed/accuracy gates with a one-row
+            # submission; completion has its own coverage in test_workflow.
+            "min_completion_rate": 0,
             "column_keys": [keys["姓名"], keys["号码"]],
             "visibility": "private",
         },
@@ -439,6 +442,9 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["correct_cells"] == 2
     assert result["counted_cells"] == 2
     assert result["accuracy"] == 1.0
+    assert result["min_completion_rate"] == 0.0
+    assert result["completion_rate"] == 0.5
+    assert result["completed_cells"] == 2
     assert result["thresholds_met"] is True
     assert result["accuracy_factor"] == 1.0
     assert result["speed_factor"] == 0.0559

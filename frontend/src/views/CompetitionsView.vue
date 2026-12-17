@@ -92,7 +92,7 @@ onMounted(load)
       <div>
         <h1>比赛模式</h1>
         <p>
-          每次比赛由管理员指定套题，创建者勾选使用的列（默认全选）、设置公开或私有以及最低录入速度（字符/分钟）与最低正确率；公开比赛可直接加入，私有比赛需邀请码且不会显示在未参加者的列表中。比赛得分满分 100 分，由速度和正确率综合评定；低于任一阈值本次得分记为 0 分。
+          每次比赛由管理员指定套题，创建者勾选使用的列（默认全选）、设置公开或私有以及最低录入速度（字符/分钟）、最低正确率与最低完成度（默认 80%）；公开比赛可直接加入，私有比赛需邀请码且不会显示在未参加者的列表中。比赛得分满分 100 分，由速度和正确率综合评定；低于任一阈值本次得分记为 0 分。
         </p>
       </div>
       <div class="actions">
@@ -181,6 +181,7 @@ onMounted(load)
               </td>
               <td class="num small">
                 {{ c.min_speed_cpm }} 字符/分 · {{ formatAccuracy(c.min_accuracy) }}
+                · 完成度 {{ formatAccuracy(c.min_completion_rate ?? 0.8) }}
               </td>
               <td class="num text-right">{{ c.participant_count }}</td>
               <td>

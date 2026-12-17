@@ -7,9 +7,9 @@ Score model (variant A)::
 
     score = 100 × S × F(accuracy)
 
-* ``accuracy`` is cell-based: correct cells ÷ in-scope cells.  Cells up to and
-  including the last cell containing non-whitespace input are in scope; the
-  trailing unfinished cells are excluded (the same cutoff as before).
+* ``accuracy`` is cell-based and uses one rule everywhere: in-scope cells
+  run through the last non-whitespace input, while trailing unfinished cells
+  are excluded from the accuracy denominator.
 * ``F`` is a piecewise-linear *accuracy factor* (:data:`ACCURACY_FACTOR_ANCHORS`).
   It stays close to 1 for near-perfect attempts, falls sharply below that and
   reaches 0 at 50% accuracy.
@@ -18,14 +18,19 @@ Score model (variant A)::
   minute.  It reuses the character difficulty weights (digit/punctuation 6,
   lowercase 7, uppercase/symbol 9, CJK/other letters 14, remaining 7) so
   numeric and CJK content are measured on one scale.  Each cell counts at most
-  the target's weight units, so overlong garbage cannot inflate speed.
+  the target's weight units position by position, so neither overlong garbage
+  nor replacing digits with fewer high-weight characters can inflate speed.
+  A speed above :data:`MAX_WEIGHTED_SPEED_CPM` is not physically plausible
+  human typing (for example an API client submitting in a few milliseconds),
+  so its speed factor is zero rather than awarding a near-perfect score.
 * There is deliberately **no per-cell or per-row score** any more.  The weight
   units only feed the speed factor; the whole attempt gets one composite score
   in ``[0, 100]`` and can never be negative.
 
-Competition thresholds (``min_speed_cpm`` / ``min_accuracy``) remain as an
-additional hard gate in :func:`apply_thresholds`: missing either makes the
-effective ``score`` 0 while ``raw_score`` keeps the ungated composite score.
+Competition thresholds (``min_speed_cpm`` / ``min_accuracy`` /
+``min_completion_rate``) remain as an additional hard gate in
+:func:`apply_thresholds`: missing any makes the effective ``score`` 0 while
+``raw_score`` keeps the ungated composite score.
 """
 
 from __future__ import annotations
@@ -51,6 +56,13 @@ CHARACTER_WEIGHT_UNITS = {
 # ``SPEED_SCALE_UNITS`` the factor is 1 − 1/e ≈ 0.632; it approaches 1 for
 # faster attempts (800 units/min ≈ 133 digits/min or ~57 CJK chars/min).
 SPEED_SCALE_UNITS = 800.0
+
+# Generous ceiling above any realistic human typing speed: 6000 weighted
+# units/minute is roughly 1000 lowercase characters/min (200 WPM) or 428 CJK
+# characters/min.  Speeds above this are treated as timing manipulation and
+# receive no speed credit.  The ceiling also makes an immediate scripted
+# finish score zero instead of 100.
+MAX_WEIGHTED_SPEED_CPM = 6000.0
 
 # Piecewise-linear accuracy-factor anchors (accuracy → factor), sorted by
 # accuracy.  Accuracy below 0.5 scores 0; 0.9 keeps 70%; only near-perfect
@@ -130,14 +142,31 @@ def speed_factor(weighted_speed_cpm: float) -> float:
     return 1.0 - math.exp(-value / SPEED_SCALE_UNITS)
 
 
+def is_speed_plausible(weighted_speed_cpm, duration_ms) -> bool:
+    """Whether a measured speed can be credited as human typing.
+
+    A non-positive duration gives no usable speed.  Values above the generous
+    ceiling are treated as impossible and score zero; this is the server-side
+    guard against an API client submitting a completed answer burst in a few
+    milliseconds.
+    """
+    return (
+        duration_ms is not None
+        and int(duration_ms) > 0
+        and float(weighted_speed_cpm or 0.0) <= MAX_WEIGHTED_SPEED_CPM
+    )
+
+
 def mark_fields_in_scope(results: list[dict]) -> list[dict]:
     """Apply the last-entered cutoff to per-row results.
 
     ``results`` are ordered by ``seq``.  Locate the final non-whitespace input
     across all rows/cells.  Every cell up to and including it is in scope
-    (``fields_in_scope=True``); every cell after it is unfinished and excluded
-    from accuracy.  This function updates each result with ``fields_in_scope``
-    and returns the results in sequence order.
+    (``fields_in_scope=True``); every cell after it is marked unfinished and
+    excluded from the accuracy denominator by :func:`summarize`.  A blank
+    before later entered content stays in scope and counts as wrong.
+    This function updates each result with ``fields_in_scope`` and returns the
+    results in sequence order.
     """
     ordered = sorted(results, key=lambda item: item.get("seq", 0))
     last_row = -1
@@ -171,9 +200,11 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
     equality, keeping leading zeros and case); ``fields_in_scope`` marks the
     cells at or before the last non-whitespace input in the whole attempt
     (filled in by :func:`mark_fields_in_scope`).  ``chars`` counts typed
-    non-whitespace characters and ``weighted_units`` their difficulty weight;
-    both are capped per cell at the target's corresponding size so an overlong
-    wrong value cannot inflate speed.
+    non-whitespace characters and ``weighted_units`` their difficulty weight.
+    Both are capped at the target's corresponding size.  Weight is capped
+    position by position, not just as a whole-cell total, so typing fewer
+    high-weight wrong characters cannot earn the full weight of a longer
+    low-weight target.
     """
     target_values = [str(value or "") for value in (targets or [])]
     input_values = [str(value or "") for value in (inputs or [])]
@@ -185,10 +216,16 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         min(count_chars(value), count_chars(target))
         for value, target in zip(input_values, target_values)
     )
-    weighted_units = sum(
-        min(weight_units(value), weight_units(target))
-        for value, target in zip(input_values, target_values)
-    )
+    weighted_units = 0
+    for value, target in zip(input_values, target_values):
+        # Compare glyphs at the same position.  A whole-cell min(input_weight,
+        # target_weight) would let "字字" (28 units) fill a 24-unit "0000"
+        # cell in only two keystrokes.  Position-wise capping limits a CJK
+        # glyph sitting in a digit position to that digit's 6 units.
+        weighted_units += sum(
+            min(_char_weight_units(typed), _char_weight_units(goal))
+            for typed, goal in zip(str(value), str(target))
+        )
     result = {
         "seq": seq,
         "fields_correct": fields_correct,
@@ -212,43 +249,57 @@ def summarize(
     ``results`` should cover every session answer row (unsubmitted rows may
     use blank inputs) so the last-entered cutoff is computed over the whole
     attempt.  ``counted_cells`` counts in-scope cells (through the last
-    entered content); trailing unfinished cells are excluded from accuracy.
-    ``accuracy = correct_cells / counted_cells``.  ``speed_cpm`` is plain
-    non-whitespace characters per minute; ``weighted_speed_cpm`` is the
-    difficulty-weighted variant used by the speed factor.  Durations are
-    server-derived; a zero duration yields a zero speed factor and score 0.
+    non-whitespace input); trailing unfinished cells are excluded from the
+    accuracy denominator.  The same rule applies to practice and competition,
+    timed or untimed.
+    ``accuracy = correct_cells / counted_cells``.
+    ``speed_cpm`` is plain non-whitespace characters per minute;
+    ``weighted_speed_cpm`` is the difficulty-weighted variant used by the
+    speed factor.  Durations are server-derived; a zero duration yields a
+    zero speed factor and score 0.  Speeds above
+    :data:`MAX_WEIGHTED_SPEED_CPM` are marked implausible and also score 0.
     """
     ordered = mark_fields_in_scope([dict(result) for result in results])
     correct = 0
-    counted = 0
+    in_scope_cells = 0
+    completed_cells = 0
     total_chars = 0
     weighted_units = 0
     for result in ordered:
-        in_scope = result.get("fields_in_scope") or []
         fields = result.get("fields_correct") or []
-        counted += sum(1 for flag in in_scope if flag)
+        scope = result.get("fields_in_scope") or []
+        inputs = result.get("input_values") or []
+        in_scope_cells += sum(1 for included in scope[: len(fields)] if included)
         correct += sum(
-            1
-            for index, ok in enumerate(fields)
-            if index < len(in_scope) and in_scope[index] and ok
+            1 for ok, included in zip(fields, scope) if ok and included
         )
+        completed_cells += sum(1 for value in inputs if _has_content(value))
         total_chars += int(result.get("chars", 0))
-        # Cells outside the scoring scope have blank inputs, so their
-        # weighted units are 0 and summing all rows is equivalent to summing
-        # only in-scope cells.
         weighted_units += int(result.get("weighted_units", 0))
+    # total_cells comes from the session (rows × columns) and is authoritative.
+    # The last-input cutoff applies uniformly to every attempt.
+    total_cells = int(total_cells or 0)
+    counted = min(total_cells, in_scope_cells) if total_cells else in_scope_cells
+    completed_cells = min(completed_cells, total_cells) if total_cells else 0
+    completion_rate = round(completed_cells / total_cells, 4) if total_cells else 0.0
+    correct = min(correct, counted)
     wrong = counted - correct
     accuracy = round(correct / counted, 4) if counted else 0.0
     speed_cpm = int(round(total_chars * 60000 / duration_ms)) if duration_ms > 0 else 0
     weighted_speed_cpm = (
         round(weighted_units * 60000 / duration_ms, 1) if duration_ms > 0 else 0.0
     )
-    speed_f = round(speed_factor(weighted_speed_cpm), 4)
+    speed_plausible = is_speed_plausible(weighted_speed_cpm, duration_ms)
+    speed_f = (
+        round(speed_factor(weighted_speed_cpm), 4) if speed_plausible else 0.0
+    )
     accuracy_f = round(accuracy_factor(accuracy), 4)
     raw_score = round(MAX_SCORE * speed_f * accuracy_f, 1)
     return {
         "total_cells": total_cells,
         "counted_cells": counted,
+        "completed_cells": completed_cells,
+        "completion_rate": completion_rate,
         "correct_cells": correct,
         "wrong_cells": wrong,
         "score": raw_score,
@@ -260,12 +311,15 @@ def summarize(
         "weighted_units": weighted_units,
         "weighted_speed_cpm": weighted_speed_cpm,
         "speed_factor": speed_f,
+        "speed_plausible": speed_plausible,
         "accuracy_factor": accuracy_f,
     }
 
 
-def apply_thresholds(summary: dict, min_speed_cpm, min_accuracy) -> dict:
-    """Competition gate: below either threshold the effective score is 0.
+def apply_thresholds(
+    summary: dict, min_speed_cpm, min_accuracy, min_completion_rate=0.0
+) -> dict:
+    """Competition gate: below any threshold the effective score is 0.
 
     ``raw_score`` is the ungated composite score (already in [0, 100]) and is
     preserved so results can still explain what the formula produced before
@@ -273,9 +327,16 @@ def apply_thresholds(summary: dict, min_speed_cpm, min_accuracy) -> dict:
     """
     speed = int(summary.get("speed_cpm") or 0)
     accuracy = float(summary.get("accuracy") or 0.0)
+    completion_rate = float(summary.get("completion_rate") or 0.0)
     required_speed = int(min_speed_cpm or 0)
     required_accuracy = float(min_accuracy or 0.0)
-    met = speed >= required_speed and accuracy >= required_accuracy
+    required_completion = float(min_completion_rate or 0.0)
+    met = (
+        bool(summary.get("speed_plausible", True))
+        and speed >= required_speed
+        and accuracy >= required_accuracy
+        and completion_rate >= required_completion
+    )
     raw_score = round(float(summary["raw_score"]), 1)
     return {
         "thresholds_met": met,

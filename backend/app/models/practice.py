@@ -46,13 +46,16 @@ class AnswerSession(db.Model):
     )
     min_speed_cpm = db.Column(db.Integer, nullable=True)
     min_accuracy = db.Column(db.Float, nullable=True)
+    min_completion_rate = db.Column(db.Float, nullable=True)
     total_cells = db.Column(db.Integer, nullable=False, default=0)
     counted_cells = db.Column(db.Integer, nullable=False, default=0)
+    completed_cells = db.Column(db.Integer, nullable=False, default=0)
     correct_cells = db.Column(db.Integer, nullable=False, default=0)
     wrong_cells = db.Column(db.Integer, nullable=False, default=0)
     score = db.Column(db.Float, nullable=False, default=0)
     raw_score = db.Column(db.Float, nullable=False, default=0)
     accuracy = db.Column(db.Float, nullable=False, default=0.0)
+    completion_rate = db.Column(db.Float, nullable=False, default=0.0)
     speed_cpm = db.Column(db.Integer, nullable=False, default=0)
     total_chars = db.Column(db.Integer, nullable=False, default=0)
     weighted_speed_cpm = db.Column(db.Float, nullable=False, default=0.0)
@@ -130,19 +133,25 @@ class AnswerSession(db.Model):
             # Scoring counts are answer cells (rows × selected columns).
             "total_cells": self.total_cells,
             "counted_cells": self.counted_cells,
+            "completed_cells": self.completed_cells,
             "correct_cells": self.correct_cells,
             "wrong_cells": self.wrong_cells,
             "score": self.score,
             "raw_score": self.raw_score,
             "accuracy": self.accuracy,
+            "completion_rate": self.completion_rate,
             "speed_cpm": self.speed_cpm,
             "total_chars": self.total_chars,
             "weighted_speed_cpm": self.weighted_speed_cpm,
             "speed_factor": self.speed_factor,
+            "speed_plausible": scoring.is_speed_plausible(
+                self.weighted_speed_cpm, self.duration_ms
+            ),
             "accuracy_factor": self.accuracy_factor,
             "thresholds_met": bool(self.thresholds_met),
             "min_speed_cpm": self.min_speed_cpm,
             "min_accuracy": self.min_accuracy,
+            "min_completion_rate": self.min_completion_rate,
             "duration_ms": self.duration_ms,
             "show_error_hints": effective_hints,
             "allow_answer_revision": effective_revision,

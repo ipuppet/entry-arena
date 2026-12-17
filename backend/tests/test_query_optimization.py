@@ -202,8 +202,10 @@ def test_copy_scoring_from_session_mirrors_every_scoring_field(app, make_user):
             "accuracy_factor": 0.335,
             "duration_ms": 60000,
             "counted_cells": 4,
+            "completed_cells": 4,
             "correct_cells": 3,
             "total_cells": 4,
+            "completion_rate": 1.0,
         }
         assert set(expected) == set(PARTICIPANT_SCORING_FIELDS)
         for name, value in expected.items():

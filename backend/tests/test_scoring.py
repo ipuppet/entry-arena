@@ -124,6 +124,37 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     assert summary["score"] == 0.0
 
 
+def test_implausibly_fast_attempt_gets_no_speed_credit():
+    # Regression: one correct digit in 10 ms used to yield weighted speed
+    # 36000 and a rounded speed factor of 1.0, i.e. a perfect 100.
+    instant = scoring.summarize(
+        [scoring.evaluate(1, ["0"], ["0"])], total_cells=1, duration_ms=10
+    )
+    assert instant["weighted_speed_cpm"] > scoring.MAX_WEIGHTED_SPEED_CPM
+    assert instant["speed_plausible"] is False
+    assert instant["speed_factor"] == 0.0
+    assert instant["raw_score"] == 0.0
+
+    normal = scoring.summarize(
+        [scoring.evaluate(1, ["0"], ["0"])], total_cells=1, duration_ms=1000
+    )
+    assert normal["speed_plausible"] is True
+    assert normal["speed_factor"] == 0.3624
+    assert normal["raw_score"] == 36.2
+
+
+def test_high_weight_wrong_characters_cannot_fill_a_low_weight_cell():
+    # Regression: "字字" (28 units) used to be capped to target "0000"
+    # (24 units), giving full speed credit for two wrong keystrokes.  Weight
+    # is now compared position by position: each CJK glyph in a digit slot
+    # earns only the digit's 6 units.
+    substituted = scoring.evaluate(1, ["0000"], ["字字"])
+    assert substituted["fields_correct"] == [False]
+    assert substituted["chars"] == 2
+    assert substituted["weighted_units"] == 12
+    assert scoring.evaluate(1, ["0000"], ["字字字字"])["weighted_units"] == 24
+
+
 def test_character_weights_feed_speed_only():
     # The difficulty model that used to produce "points" still exists, but as
     # weight units for the speed factor (never points, never deductions).
@@ -222,7 +253,12 @@ def test_speed_factor_saturates_and_never_exceeds_one():
 
 
 def test_thresholds_zero_the_effective_score_but_keep_the_ungated_raw_score():
-    summary = {"raw_score": 2.7, "speed_cpm": 100, "accuracy": 0.9}
+    summary = {
+        "raw_score": 2.7,
+        "speed_cpm": 100,
+        "accuracy": 0.9,
+        "completion_rate": 0.8,
+    }
     met = scoring.apply_thresholds(summary, 100, 0.9)
     assert met == {"thresholds_met": True, "score": 2.7, "raw_score": 2.7}
     assert scoring.apply_thresholds(summary, 101, 0.9)["score"] == 0
@@ -237,3 +273,23 @@ def test_thresholds_zero_the_effective_score_but_keep_the_ungated_raw_score():
         {"raw_score": 0.0, "speed_cpm": 0, "accuracy": 0.0}, 1, 0.9
     )
     assert gated_zero == {"thresholds_met": False, "score": 0, "raw_score": 0.0}
+    # Completion is an independent hard gate, inclusive at the boundary.
+    assert scoring.apply_thresholds(summary, 100, 0.9, 0.8)["thresholds_met"] is True
+    missed_completion = scoring.apply_thresholds(summary, 100, 0.9, 0.81)
+    assert missed_completion == {
+        "thresholds_met": False,
+        "score": 0,
+        "raw_score": 2.7,
+    }
+
+
+def test_completion_rate_counts_non_whitespace_cells_out_of_all_cells():
+    results = [
+        scoring.evaluate(1, ["张三", "1250.50"], ["张三", "   "], 1000),
+        scoring.evaluate(2, ["李四", "0.99"], ["", "0.99"], 1000),
+    ]
+    summary = scoring.summarize(results, total_cells=4, duration_ms=60000)
+    assert summary["completed_cells"] == 2
+    assert summary["completion_rate"] == 0.5
+    assert summary["total_cells"] == 4
+    assert scoring.summarize([], total_cells=0, duration_ms=60000)["completion_rate"] == 0.0

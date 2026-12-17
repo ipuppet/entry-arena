@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import column_property
 
 from app.extensions import db
+from app.services import scoring
 from app.utils import to_iso, utcnow
 
 # Scoring fields mirrored from the linked AnswerSession when an attempt is
@@ -24,8 +25,10 @@ PARTICIPANT_SCORING_FIELDS = (
     "accuracy_factor",
     "duration_ms",
     "counted_cells",
+    "completed_cells",
     "correct_cells",
     "total_cells",
+    "completion_rate",
 )
 
 
@@ -53,9 +56,11 @@ class Competition(db.Model):
     # stay out of other users' lists and require the invite code.
     visibility = db.Column(db.String(16), nullable=False, default="public")
     join_code = db.Column(db.String(12), unique=True, nullable=False, index=True)
-    # Thresholds: below either one the effective score is 0.
+    # Thresholds: below any one the effective score is 0.
     min_speed_cpm = db.Column(db.Integer, nullable=False, default=0)
     min_accuracy = db.Column(db.Float, nullable=False, default=0.0)
+    # Share of all answer cells that must contain a non-whitespace input.
+    min_completion_rate = db.Column(db.Float, nullable=False, default=0.8)
     # None inherits each participant's personal preference; True/False is a
     # competition-wide override chosen by the creator.
     show_error_hints = db.Column(db.Boolean, nullable=True, default=None)
@@ -105,6 +110,7 @@ class Competition(db.Model):
             "join_code": self.join_code if include_join_code else None,
             "min_speed_cpm": self.min_speed_cpm,
             "min_accuracy": self.min_accuracy,
+            "min_completion_rate": self.min_completion_rate,
             "show_error_hints": self.show_error_hints,
             "allow_answer_revision": self.allow_answer_revision,
             "countdown_seconds": self.countdown_seconds or 0,
@@ -185,8 +191,10 @@ class CompetitionParticipant(db.Model):
     accuracy_factor = db.Column(db.Float, nullable=True)
     duration_ms = db.Column(db.Integer, nullable=True)
     counted_cells = db.Column(db.Integer, nullable=True)
+    completed_cells = db.Column(db.Integer, nullable=True)
     correct_cells = db.Column(db.Integer, nullable=True)
     total_cells = db.Column(db.Integer, nullable=True)
+    completion_rate = db.Column(db.Float, nullable=True)
     joined_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     finished_at = db.Column(db.DateTime, nullable=True)
 
@@ -204,11 +212,16 @@ class CompetitionParticipant(db.Model):
             "accuracy": self.accuracy,
             "weighted_speed_cpm": self.weighted_speed_cpm,
             "speed_factor": self.speed_factor,
+            "speed_plausible": scoring.is_speed_plausible(
+                self.weighted_speed_cpm, self.duration_ms
+            ),
             "accuracy_factor": self.accuracy_factor,
             "duration_ms": self.duration_ms,
             "counted_cells": self.counted_cells,
+            "completed_cells": self.completed_cells,
             "correct_cells": self.correct_cells,
             "total_cells": self.total_cells,
+            "completion_rate": self.completion_rate,
             "joined_at": to_iso(self.joined_at),
             "finished_at": to_iso(self.finished_at),
         }

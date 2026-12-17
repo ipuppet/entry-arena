@@ -28,6 +28,7 @@ const description = ref('')
 const bankUuid = ref('')
 const minSpeedCpm = ref(0)
 const minAccuracyPercent = ref(0)
+const minCompletionPercent = ref(80)
 const selectedColumnKeys = ref([])
 const hintMode = ref('inherit')
 const revisionMode = ref('inherit')
@@ -42,6 +43,12 @@ function accuracyPercentToRatio() {
   return Math.round(pct * 100) / 10000
 }
 
+function completionPercentToRatio() {
+  const pct = Number(minCompletionPercent.value)
+  if (!Number.isFinite(pct)) return 0.8
+  return Math.round(pct * 100) / 10000
+}
+
 const validationMessage = computed(() => {
   if (!title.value.trim()) return '请填写比赛标题'
   if (title.value.trim().length > 80) return '比赛标题不能超过 80 个字符'
@@ -53,6 +60,9 @@ const validationMessage = computed(() => {
   const pct = Number(minAccuracyPercent.value)
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) return '最低正确率必须在 0–100 之间'
   if (accuracyPercentToRatio() > 1) return '最低正确率不能超过 100%'
+  const completion = Number(minCompletionPercent.value)
+  if (!Number.isFinite(completion) || completion < 0 || completion > 100)
+    return '最低完成度必须在 0–100 之间'
   const minutes = Number(countdownMinutes.value)
   if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440)
     return '倒计时必须在 0–1440 分钟之间（0 表示不限时）'
@@ -84,6 +94,8 @@ async function load() {
       bankUuid.value = c.bank_uuid || ''
       minSpeedCpm.value = c.min_speed_cpm
       minAccuracyPercent.value = Math.round(Number(c.min_accuracy || 0) * 10000) / 100
+      minCompletionPercent.value =
+        Math.round(Number(c.min_completion_rate ?? 0.8) * 10000) / 100
       hintMode.value =
         c.show_error_hints === null || c.show_error_hints === undefined
           ? 'inherit'
@@ -119,6 +131,7 @@ function payload() {
     bank_uuid: bankUuid.value,
     min_speed_cpm: Number(minSpeedCpm.value),
     min_accuracy: accuracyPercentToRatio(),
+    min_completion_rate: completionPercentToRatio(),
     column_keys: selectedColumnKeys.value,
     show_error_hints: hintMode.value === 'inherit' ? null : hintMode.value === 'true',
     allow_answer_revision:
@@ -178,7 +191,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>{{ isEdit ? '编辑比赛' : '新建比赛' }}</h1>
-        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），设置公开或私有、是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好）。比赛得分满分 100 分，由速度和正确率综合评定；低于最低录入速度或最低正确率时，本次比赛得分记为 0 分。</p>
+        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），设置公开或私有、是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好）。比赛得分满分 100 分，由速度和正确率综合评定；低于最低录入速度、最低正确率或最低完成度时，本次比赛得分记为 0 分。</p>
       </div>
     </div>
 
@@ -324,6 +337,25 @@ onMounted(load)
           </div>
           <div class="form-hint">0 表示不限制正确率；例如填 90 代表 90%。</div>
         </div>
+        <div class="form-row">
+          <label class="form-label" for="comp-completion">最低完成度（%）</label>
+          <div class="accuracy-input">
+            <input
+              id="comp-completion"
+              v-model.number="minCompletionPercent"
+              class="input"
+              type="number"
+              min="0"
+              max="100"
+              step="0.1"
+              style="max-width: 160px"
+            />
+            <span>%</span>
+          </div>
+          <div class="form-hint">
+            默认 80%；完成度 = 已填写非空白内容的格数 ÷ 比赛总格数（题目行数 × 所选列数）。0 表示不限制完成度。
+          </div>
+        </div>
       </div>
 
       <div class="threshold-preview notice-warn">
@@ -331,7 +363,8 @@ onMounted(load)
         {{ Number(countdownMinutes) > 0 ? `${Number(countdownMinutes)} 分钟，到点自动强制提交` : '不限时' }}；
         <strong>当前阈值：</strong>
         速度 ≥ {{ Number(minSpeedCpm) || 0 }} 字符/分钟，正确率 ≥
-        {{ formatAccuracy(accuracyPercentToRatio()) }}；达到阈值后按综合评分计分，低于任一阈值得分记为 0 分。
+        {{ formatAccuracy(accuracyPercentToRatio()) }}，完成度 ≥
+        {{ formatAccuracy(completionPercentToRatio()) }}；达到阈值后按综合评分计分，低于任一阈值得分记为 0 分。
         <RouterLink to="/scoring">计分说明</RouterLink>
       </div>
 

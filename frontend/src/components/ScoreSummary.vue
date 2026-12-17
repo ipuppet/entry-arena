@@ -31,6 +31,13 @@ const unfinishedCount = computed(() => {
       <div class="value">{{ result.speed_cpm }} <small>字符/分</small></div>
       <div class="sub">加权速度 {{ formatScore(result.weighted_speed_cpm) }} 加权单位/分</div>
       <div class="sub">速度系数 {{ formatFactor(result.speed_factor) }}</div>
+      <div
+        v-if="result.speed_plausible === false && result.duration_ms > 0"
+        class="sub"
+        style="color: var(--danger)"
+      >
+        速度超出合理范围，本次速度系数按 0 计
+      </div>
     </div>
     <div class="stat-card">
       <div class="label">用时</div>

@@ -556,6 +556,11 @@ onBeforeUnmount(() => {
           <div class="info-value">{{ formatAccuracy(comp.min_accuracy) }}</div>
         </div>
         <div class="card info-card">
+          <div class="info-label">最低完成度</div>
+          <div class="info-value">{{ formatAccuracy(comp.min_completion_rate ?? 0.8) }}</div>
+          <div class="muted small">已填写非空白内容的格数 ÷ 比赛总格数</div>
+        </div>
+        <div class="card info-card">
           <div class="info-label">倒计时</div>
           <div class="info-value small-value" :class="{ 'countdown-urgent': isCountdownUrgent }">{{ countdownText }}</div>
           <div class="muted small">
@@ -593,7 +598,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="threshold-note notice-warn">
-        比赛与练习使用同一套综合评分（满分 100 分）。低于最低录入速度（未加权的字符/分钟）或最低正确率任一阈值，本次比赛最终得分记为 <strong>0 分</strong>，原始分保留供查看。
+        比赛与练习使用同一套综合评分（满分 100 分）。低于最低录入速度（未加权的字符/分钟）、最低正确率或最低完成度任一阈值，本次比赛最终得分记为 <strong>0 分</strong>，原始分保留供查看。完成度按已填写非空白内容的格数 ÷ 比赛总格数计算。
         <RouterLink to="/scoring">计分说明 →</RouterLink>
       </div>
 
@@ -626,6 +631,7 @@ onBeforeUnmount(() => {
                 <th class="text-right">原始分</th>
                 <th class="text-right">录入速度（字符/分）</th>
                 <th class="text-right">正确率</th>
+                <th class="text-right">完成度</th>
                 <th class="text-right">正确 / 计分项 / 总项数</th>
                 <th class="text-right">用时</th>
                 <th></th>
@@ -667,10 +673,18 @@ onBeforeUnmount(() => {
                     {{ formatAccuracy(p.accuracy) }}
                     <div class="muted small">准确系数 {{ formatFactor(p.accuracy_factor) }}</div>
                   </td>
+                  <td class="num text-right">
+                    <template v-if="p.completion_rate != null">
+                      {{ formatAccuracy(p.completion_rate) }}
+                      <div class="muted small">{{ p.completed_cells }} / {{ p.total_cells }} 格</div>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
                   <td class="num text-right">{{ p.correct_cells }} / {{ p.counted_cells }} / {{ p.total_cells }}</td>
                   <td class="num text-right">{{ formatDuration(p.duration_ms) }}</td>
                 </template>
                 <template v-else>
+                  <td class="text-right muted">—</td>
                   <td class="text-right muted">—</td>
                   <td class="text-right muted">—</td>
                   <td class="text-right muted">—</td>

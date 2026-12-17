@@ -299,6 +299,9 @@ def create_session(
         competition_id=competition.id if competition is not None else None,
         min_speed_cpm=competition.min_speed_cpm if competition is not None else None,
         min_accuracy=competition.min_accuracy if competition is not None else None,
+        min_completion_rate=(
+            competition.min_completion_rate if competition is not None else None
+        ),
         # Cell-based scoring: total_cells is questions × selected columns.
         total_cells=len(questions) * len(selected_columns),
         status="in_progress",
@@ -521,23 +524,6 @@ def _finish_session_locked(
     raw_answers = data.get("answers")
     if not isinstance(raw_answers, list):
         raise ApiError("VALIDATION_ERROR", "answers 必须是数组", 400)
-    # Official duration is the server receive time of this accepted finish
-    # minus the server receive time of the first `shown` acknowledgement.
-    duration_ms = _server_elapsed_ms(session, now)
-    if session.competition_id is not None:
-        from app.services import competition_service
-
-        competition = db.session.get(Competition, session.competition_id)
-        deadline = competition.deadline_at if competition is not None else None
-        if deadline is not None:
-            # A finish accepted during the deadline grace window is capped at
-            # the scheduled countdown length, never at the late receive time.
-            deadline_ms = max(
-                0,
-                int((deadline - session.timing_started_at).total_seconds() * 1000),
-            )
-            duration_ms = min(duration_ms, deadline_ms)
-
     answers_by_seq = {answer.seq: answer for answer in session.questions}
     seen: set[int] = set()
     submitted: dict[int, tuple[list[str], int | None]] = {}
@@ -556,13 +542,7 @@ def _finish_session_locked(
         targets = list(answer.target_values or [])
         inputs = _clean_answer_inputs(item.get("inputs"), targets, seq)
         elapsed = _clean_elapsed(item.get("elapsed_ms"))
-        if elapsed is not None:
-            # Per-question timing is informational and cannot exceed the
-            # server-measured session duration.
-            elapsed = min(elapsed, duration_ms)
         submitted[seq] = (inputs, elapsed)
-        answer.input_values = inputs
-        answer.elapsed_ms = elapsed
 
     raw_checkpoint = data.get("checkpoint")
     if not isinstance(raw_checkpoint, dict):
@@ -601,6 +581,67 @@ def _finish_session_locked(
             raise ApiError(
                 "CHECKPOINT_MISMATCH", "最终确认的内容与 answers 不一致，请重新同步", 409
             )
+
+    deadline_ms = None
+    if session.competition_id is not None:
+        competition = db.session.get(Competition, session.competition_id)
+        deadline = competition.deadline_at if competition is not None else None
+        if deadline is not None:
+            deadline_ms = max(
+                0,
+                int((deadline - session.timing_started_at).total_seconds() * 1000),
+            )
+
+    def cap_duration(value: int) -> int:
+        # A finish accepted during the deadline grace window is capped at the
+        # scheduled countdown length, never at the late receive time.
+        return min(value, deadline_ms) if deadline_ms is not None else value
+
+    # The client sends a completed checkpoint immediately after its last
+    # input, then a separate finish request. If that finish request is slowed
+    # down or retried, charging the network/server delay to the user would
+    # lower an already-earned speed. When the latest server-received
+    # checkpoint already contains exactly the final answers (no draft), use
+    # its server receipt time as the attempt end. This remains server
+    # authoritative: a client can only pick an earlier time by having already
+    # sent the exact final answers, which yields a longer (not faster) duration.
+    duration_ms = _server_elapsed_ms(session, now)
+    latest_snapshot = session.latest_snapshot
+    if (
+        session.checkpoint_seq > 0
+        and isinstance(latest_snapshot, dict)
+        and latest_snapshot.get("draft") is None
+        and isinstance(latest_snapshot.get("entries"), list)
+    ):
+        latest_entries = latest_snapshot["entries"]
+        matches_final = len(latest_entries) == len(submitted) and all(
+            isinstance(entry, dict)
+            and entry.get("seq") in submitted
+            and entry.get("inputs") == submitted[entry["seq"]][0]
+            for entry in latest_entries
+        )
+        if matches_final:
+            completed_checkpoint = db.session.scalar(
+                select(SessionCheckpoint).where(
+                    SessionCheckpoint.session_id == session.id,
+                    SessionCheckpoint.seq == session.checkpoint_seq,
+                )
+            )
+            if completed_checkpoint is not None and completed_checkpoint.received_at < now:
+                duration_ms = _server_elapsed_ms(
+                    session, completed_checkpoint.received_at
+                )
+    duration_ms = cap_duration(duration_ms)
+
+    # Per-question timing is informational and cannot exceed the
+    # server-measured session duration.
+    for seq, (inputs, elapsed) in list(submitted.items()):
+        capped_elapsed = min(elapsed, duration_ms) if elapsed is not None else None
+        submitted[seq] = (inputs, capped_elapsed)
+        answer = answers_by_seq[seq]
+        answer.input_values = inputs
+        answer.elapsed_ms = capped_elapsed
+
     checkpoint_digest = _checkpoint_hash(
         session, checkpoint_seq, checkpoint_prev, snapshot
     )
@@ -646,8 +687,7 @@ def _finalize_session_locked(
     """
     # Judge the whole attempt in row order.  Unsubmitted rows are included as
     # blank placeholders so missing earlier cells count as wrong, while cells
-    # after the final entered content are left unfinished and excluded from
-    # accuracy.
+    # after the final entered content are unfinished and excluded from accuracy.
     results: list[dict] = []
     for answer in sorted(session.questions, key=lambda row: row.seq):
         targets = list(answer.target_values or [])
@@ -663,7 +703,10 @@ def _finalize_session_locked(
     effective_score = summary["raw_score"]
     if session.competition_id is not None:
         decision = scoring.apply_thresholds(
-            summary, session.min_speed_cpm, session.min_accuracy
+            summary,
+            session.min_speed_cpm,
+            session.min_accuracy,
+            session.min_completion_rate,
         )
         thresholds_met = decision["thresholds_met"]
         effective_score = decision["score"]
@@ -671,9 +714,11 @@ def _finalize_session_locked(
     for key in (
         "total_cells",
         "counted_cells",
+        "completed_cells",
         "correct_cells",
         "wrong_cells",
         "accuracy",
+        "completion_rate",
         "speed_cpm",
         "total_chars",
         "weighted_speed_cpm",

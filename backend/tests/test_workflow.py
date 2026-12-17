@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from app.extensions import db
 from app.models.practice import SessionQuestion, SessionCheckpoint, AnswerSession
 from app.models.user import User
@@ -212,8 +214,10 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     assert session["accuracy_factor"] == 0.335
     assert session["total_chars"] == 15
     assert session["speed_cpm"] == 15
-    assert session["weighted_speed_cpm"] == 122.0
-    assert session["speed_factor"] == 0.1414
+    # The measured duration includes a few milliseconds of test-client
+    # overhead around the nominal 60s aging, so allow rounding noise only.
+    assert session["weighted_speed_cpm"] == pytest.approx(122.0, rel=0.01)
+    assert session["speed_factor"] == pytest.approx(0.1414, rel=0.01)
     assert [answer["fields_correct"] for answer in session["answers"]] == [
         [True, True],
         [True, False],
@@ -294,8 +298,8 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     assert bob_result["thresholds_met"] is True
     assert bob_result["correct_cells"] == 4
     # Typed weight units: "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
-    assert bob_result["weighted_speed_cpm"] == 122.0
-    assert bob_result["speed_factor"] == 0.1414
+    assert bob_result["weighted_speed_cpm"] == pytest.approx(122.0, rel=0.01)
+    assert bob_result["speed_factor"] == pytest.approx(0.1414, rel=0.01)
     assert bob_result["accuracy_factor"] == 1.0
     assert bob_result["raw_score"] == 14.1
     assert bob_result["score"] == 14.1
@@ -315,8 +319,8 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四").
     assert alice_result["correct_cells"] == 3
     assert alice_result["wrong_cells"] == 1
-    assert alice_result["weighted_speed_cpm"] == 122.0
-    assert alice_result["speed_factor"] == 0.1414
+    assert alice_result["weighted_speed_cpm"] == pytest.approx(122.0, rel=0.01)
+    assert alice_result["speed_factor"] == pytest.approx(0.1414, rel=0.01)
     assert alice_result["accuracy_factor"] == 0.335
     assert alice_result["raw_score"] == 4.7
     assert alice_result["accuracy"] == 0.75
@@ -335,6 +339,112 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
         "/api/competitions", json={"title": "全列比赛", "bank_uuid": bank["uuid"]}
     ).get_json()["competition"]
     assert len(comp_all["columns"]) == 4
+
+
+def test_competition_min_completion_rate_default_gate_and_update(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user, as_set=True)
+    bob = app.test_client()
+    register(bob, "bob")
+    keys = _keys(bank)
+    column_keys = [keys["姓名"], keys["金额"]]
+
+    response = alice.post(
+        "/api/competitions",
+        json={
+            "title": "默认完成度",
+            "bank_uuid": bank["uuid"],
+            "column_keys": column_keys,
+        },
+    )
+    assert response.status_code == 201, response.get_json()
+    comp = response.get_json()["competition"]
+    comp_uuid = comp["uuid"]
+    assert comp["min_completion_rate"] == 0.8
+
+    for invalid in (-0.01, 1.01, "80", True):
+        bad = alice.post(
+            "/api/competitions",
+            json={
+                "title": "非法完成度",
+                "bank_uuid": bank["uuid"],
+                "column_keys": column_keys,
+                "min_completion_rate": invalid,
+            },
+        )
+        assert bad.status_code == 400, invalid
+        assert bad.get_json()["error"]["code"] == "VALIDATION_ERROR"
+
+    updated = alice.put(
+        f"/api/competitions/{comp_uuid}", json={"min_completion_rate": 0.75}
+    )
+    assert updated.status_code == 200, updated.get_json()
+    assert updated.get_json()["competition"]["min_completion_rate"] == 0.75
+    rejected = alice.put(
+        f"/api/competitions/{comp_uuid}", json={"min_completion_rate": 1.5}
+    )
+    assert rejected.status_code == 400
+    assert (
+        alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"][
+            "min_completion_rate"
+        ]
+        == 0.75
+    )
+    restored = alice.put(
+        f"/api/competitions/{comp_uuid}", json={"min_completion_rate": 0.8}
+    )
+    assert restored.status_code == 200
+    assert restored.get_json()["competition"]["min_completion_rate"] == 0.8
+
+    assert alice.post(f"/api/competitions/{comp_uuid}/publish").status_code == 200
+    assert bob.post(f"/api/competitions/{comp_uuid}/join").status_code == 200
+    assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
+    started = bob.post(f"/api/competitions/{comp_uuid}/sessions")
+    assert started.status_code == 201, started.get_json()
+    session = started.get_json()["session"]
+    assert session["min_completion_rate"] == 0.8
+    _age_session(app, session["uuid"], 60000)
+
+    # 3 of 4 cells are filled and all three are correct; only completion gates.
+    response = finish_practice(
+        bob,
+        session["uuid"],
+        [
+            {"seq": 1, "inputs": ["张三", "1250.50"]},
+            {"seq": 2, "inputs": ["李四", ""]},
+        ],
+    )
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()["session"]
+    assert result["completed_cells"] == 3
+    assert result["total_cells"] == 4
+    assert result["completion_rate"] == 0.75
+    assert result["accuracy"] == 1.0
+    assert result["thresholds_met"] is False
+    assert result["score"] == 0
+    assert result["raw_score"] > 0
+
+    detail = bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    participant = next(row for row in detail["leaderboard"] if row["user"]["username"] == "bob")
+    assert participant["completed_cells"] == 3
+    assert participant["completion_rate"] == 0.75
+    assert participant["score"] == 0
+
+    # Ordinary practice computes completion but never applies a threshold.
+    practice = alice.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"]}
+    ).get_json()["session"]
+    _age_session(app, practice["uuid"], 60000)
+    response = finish_practice(
+        alice,
+        practice["uuid"],
+        [{"seq": 1, "inputs": ["张三", "1250.50", "000123", "1250.50"]}],
+    )
+    assert response.status_code == 200, response.get_json()
+    practice_result = response.get_json()["session"]
+    assert practice_result["min_completion_rate"] is None
+    assert practice_result["completion_rate"] == 0.5
+    assert practice_result["thresholds_met"] is True
+    assert practice_result["score"] == practice_result["raw_score"]
 
 
 def test_practice_resume_recent_and_cancel(app, make_user):
@@ -428,6 +538,7 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert result["raw_score"] == 0.0
     assert result["score"] == 0.0
     assert result["correct_cells"] == 1
+    # Normal practice excludes the untouched trailing second row.
     assert result["wrong_cells"] == 3
     assert result["counted_cells"] == 4
     assert result["accuracy"] == 0.25
@@ -436,7 +547,7 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     # length (and weight units), so garbage cannot inflate speed.
     assert result["total_chars"] == 2 + 18 + 6 + 7
     assert result["speed_cpm"] == 33
-    assert result["weighted_speed_cpm"] == 217.0
+    assert result["weighted_speed_cpm"] == pytest.approx(198.0, rel=0.01)
     # The SQL-looking input was stored as data and did not touch any table.
     with app.app_context():
         assert db.session.query(User).count() == 2
@@ -519,8 +630,8 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert "earned_points" not in result["answers"][0]
     assert result["total_chars"] == 31
     assert result["speed_cpm"] == 31
-    assert result["weighted_speed_cpm"] == 189.0
-    assert result["speed_factor"] == 0.2104
+    assert result["weighted_speed_cpm"] == pytest.approx(189.0, rel=0.01)
+    assert result["speed_factor"] == pytest.approx(0.2104, rel=0.01)
     assert result["accuracy_factor"] == 0.335
     assert result["raw_score"] == 7.0
     assert result["correct_cells"] == 3
@@ -1009,6 +1120,9 @@ def test_fractional_elapsed_ms_is_rounded_to_integer(app, make_user):
     ).get_json()
     session_uuid = created["session"]["uuid"]
     show_practice(alice, session_uuid)
+    # Keep the completed checkpoint (which now anchors official duration) well
+    # above the per-question elapsed value being rounded.
+    _age_session(app, session_uuid, 60000)
 
     answer = {
         "seq": 1,
@@ -1039,3 +1153,59 @@ def test_fractional_elapsed_ms_is_rounded_to_integer(app, make_user):
     )
     assert finished.status_code == 200, finished.get_json()
     assert finished.get_json()["session"]["answers"][0]["elapsed_ms"] == 124
+
+
+def test_finish_uses_completed_checkpoint_server_receipt_time(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user)
+    created = alice.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"]}
+    ).get_json()
+    session_uuid = created["session"]["uuid"]
+    show_practice(alice, session_uuid)
+
+    answer = {
+        "seq": 1,
+        "inputs": ["张三", "11010119900307651X", "000123", "1250.50"],
+        "elapsed_ms": 40000,
+    }
+    completed = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints",
+        json={
+            "seq": 1,
+            "prev_hash": "",
+            "snapshot": {"entries": [answer], "draft": None},
+        },
+    )
+    assert completed.status_code == 200, completed.get_json()
+    ack = completed.get_json()["ack"]
+
+    # The completed checkpoint was received 60s after shown; finish arrives
+    # 30s later due to a stalled/retried request. The stall must not lower the
+    # speed: the server-recorded completion receipt is the attempt end.
+    with app.app_context():
+        session = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
+        checkpoint = (
+            db.session.query(SessionCheckpoint)
+            .filter_by(session_id=session.id, seq=1)
+            .one()
+        )
+        now = utcnow()
+        session.started_at = now - timedelta(seconds=90)
+        session.timing_started_at = now - timedelta(seconds=90)
+        checkpoint.received_at = now - timedelta(seconds=30)
+        db.session.commit()
+
+    finished = finish_practice(
+        alice,
+        session_uuid,
+        [answer],
+        checkpoint={
+            "seq": 2,
+            "prev_hash": ack["hash"],
+            "snapshot": {"entries": [answer], "draft": None},
+        },
+    )
+    assert finished.status_code == 200, finished.get_json()
+    result = finished.get_json()["session"]
+    assert 59000 <= result["duration_ms"] <= 61000
+    assert result["answers"][0]["elapsed_ms"] == 40000

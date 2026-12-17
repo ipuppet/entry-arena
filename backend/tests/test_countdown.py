@@ -193,9 +193,14 @@ def test_deadline_force_submits_latest_confirmed_progress(app, make_user):
         assert row.total_cells == 4
         assert row.counted_cells == 3
         assert row.accuracy == 0.6667
-        # This room uses the default thresholds, so the effective score is live.
-        assert row.thresholds_met is True
-        assert row.score == row.raw_score
+        # This room uses the default 80% completion threshold. Only 3 of 4
+        # cells contain non-whitespace input, so the effective score is gated.
+        assert row.completed_cells == 3
+        assert row.completion_rate == 0.75
+        assert row.min_completion_rate == 0.8
+        assert row.thresholds_met is False
+        assert row.score == 0
+        assert row.raw_score > 0
         assert row.checkpoint_seq == ack["seq"] + 1
         assert row.checkpoint_hash != ack["hash"]
 

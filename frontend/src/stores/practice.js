@@ -338,9 +338,9 @@ export const usePracticeStore = defineStore('practice', {
           this.answeredRows > 0 ||
           this.draft !== null
       } else {
-        this.isCheckpointDirty = this.outbox
-          ? Boolean(hasCurrentCache && (raw.isCheckpointDirty ?? raw.checkpointDirty))
-          : false
+        this.isCheckpointDirty = Boolean(
+          hasCurrentCache && (raw.isCheckpointDirty ?? raw.checkpointDirty)
+        )
       }
     },
     _restoreOfflineCache(uuid) {
@@ -596,10 +596,12 @@ export const usePracticeStore = defineStore('practice', {
       const value = Number.isFinite(elapsedMs) ? elapsedMs : this.elapsedAt()
       this.completedElapsedMs = Math.max(0, Math.round(value))
       this.isFinishPending = true
-      // The terminal checkpoint is part of finish; no further progress
-      // checkpoints are generated, but an already-sent outbox is retried first.
+      // Confirm the completed snapshot as a normal server checkpoint before
+      // finish. Its server receipt time is close to the last input and lets
+      // the server score an honest duration even if the finish call itself
+      // stalls or has to be retried.
       this.draft = null
-      this.isCheckpointDirty = false
+      this.isCheckpointDirty = true
       this.persist()
       this.syncNow()
     },
@@ -793,6 +795,12 @@ export const usePracticeStore = defineStore('practice', {
           this._ackCheckpoint(data.ack)
           continue
         }
+        if (this.isCheckpointDirty) {
+          this.outbox = this._makeCheckpointPayload()
+          this.isCheckpointDirty = false
+          this.persist()
+          continue
+        }
         if (this.isFinishPending) {
           const payload = this._makeFinishPayload()
           let data
@@ -812,12 +820,6 @@ export const usePracticeStore = defineStore('practice', {
           this.isSyncOffline = false
           this._applyFinished(data.session)
           return
-        }
-        if (this.isCheckpointDirty) {
-          this.outbox = this._makeCheckpointPayload()
-          this.isCheckpointDirty = false
-          this.persist()
-          continue
         }
         break
       }

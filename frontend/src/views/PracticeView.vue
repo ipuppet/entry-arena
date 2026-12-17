@@ -245,7 +245,10 @@ function handleFieldInput(index, event) {
 function commitCurrent() {
   const seq = practice.currentSeq
   if (seq === null) return
-  const elapsed = Math.max(0, performance.now() - questionStartPerfMs)
+  const elapsed = Math.max(
+    0,
+    Math.round(performance.now() - questionStartPerfMs)
+  )
   practice.record(seq, [...currentValues.value], elapsed)
   questionStartPerfMs = performance.now()
 }

@@ -1000,3 +1000,42 @@ def test_checkpoint_chain_ack_and_terminal_atomicity(app, make_user):
         db.session.delete(session)
         db.session.commit()
         assert db.session.query(SessionCheckpoint).count() == 0
+
+
+def test_fractional_elapsed_ms_is_rounded_to_integer(app, make_user):
+    alice, _, bank = _approved_bank(app, make_user)
+    created = alice.post(
+        "/api/practice/sessions", json={"bank_uuid": bank["uuid"]}
+    ).get_json()
+    session_uuid = created["session"]["uuid"]
+    show_practice(alice, session_uuid)
+
+    answer = {
+        "seq": 1,
+        "inputs": ["张三", "11010119900307651X", "000123", "1250.50"],
+        # Browsers derive this from performance.now(), which is fractional.
+        "elapsed_ms": 123.6,
+    }
+    checkpoint = alice.post(
+        f"/api/practice/sessions/{session_uuid}/checkpoints",
+        json={
+            "seq": 1,
+            "prev_hash": "",
+            "snapshot": {"entries": [answer], "draft": None},
+        },
+    )
+    assert checkpoint.status_code == 200, checkpoint.get_json()
+    ack = checkpoint.get_json()["ack"]
+
+    finished = finish_practice(
+        alice,
+        session_uuid,
+        [answer],
+        checkpoint={
+            "seq": 2,
+            "prev_hash": ack["hash"],
+            "snapshot": {"entries": [answer], "draft": None},
+        },
+    )
+    assert finished.status_code == 200, finished.get_json()
+    assert finished.get_json()["session"]["answers"][0]["elapsed_ms"] == 124

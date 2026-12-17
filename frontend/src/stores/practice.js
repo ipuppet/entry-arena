@@ -45,6 +45,15 @@ function normalizeColumns(columns) {
   return (columns || []).map((c) => ({ key: c.key, header: c.header }))
 }
 
+// elapsed_ms is an integer millisecond field on the API. performance.now()
+// returns a floating-point value, so round before storing/sending it; cached
+// values from older clients may also be fractional and must be normalized.
+function normalizeElapsedMs(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.round(value))
+    : null
+}
+
 function normalizeEntry(a) {
   // Server answers use snake_case; cached local entries use camelCase. Accept
   // both so pre-v3 caches still resume.
@@ -53,7 +62,7 @@ function normalizeEntry(a) {
   return {
     inputValues: Array.isArray(inputValues) ? inputValues.map((v) => v ?? '') : [],
     fieldsCorrect: Array.isArray(fieldsCorrect) ? fieldsCorrect.map(Boolean) : [],
-    elapsedMs: a.elapsedMs ?? a.elapsed_ms ?? null,
+    elapsedMs: normalizeElapsedMs(a.elapsedMs ?? a.elapsed_ms),
   }
 }
 
@@ -462,7 +471,7 @@ export const usePracticeStore = defineStore('practice', {
       const entries = this.answeredList.map((entry) => ({
         seq: entry.seq,
         inputs: [...(entry.inputValues || [])],
-        elapsed_ms: entry.elapsedMs ?? null,
+        elapsed_ms: normalizeElapsedMs(entry.elapsedMs),
       }))
       let draft = null
       if (
@@ -489,7 +498,7 @@ export const usePracticeStore = defineStore('practice', {
       const answers = this.answeredList.map((entry) => ({
         seq: entry.seq,
         inputs: [...(entry.inputValues || [])],
-        elapsed_ms: entry.elapsedMs ?? null,
+        elapsed_ms: normalizeElapsedMs(entry.elapsedMs),
       }))
       return {
         answers,
@@ -576,7 +585,7 @@ export const usePracticeStore = defineStore('practice', {
       this.entries[seq] = {
         inputValues,
         fieldsCorrect,
-        elapsedMs,
+        elapsedMs: normalizeElapsedMs(elapsedMs),
       }
       if (this.editingSeq === seq) this.editingSeq = null
       this.isCheckpointDirty = true

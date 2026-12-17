@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import threading
 from datetime import timedelta
 from functools import wraps
@@ -57,11 +58,15 @@ def _clean_input(value) -> str:
 def _clean_elapsed(value, field: str = "elapsed_ms") -> int | None:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int):
+    # performance.now() produces fractional milliseconds in the browser. Accept
+    # any finite number and normalize to the integer millisecond API field so a
+    # client rounding difference (or an older cached payload) cannot block the
+    # whole checkpoint chain.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ApiError("VALIDATION_ERROR", f"{field} 必须是整数", 400)
-    if value < 0 or value > MAX_DURATION_MS:
+    if not math.isfinite(value) or value < 0 or value > MAX_DURATION_MS:
         raise ApiError("VALIDATION_ERROR", f"{field} 超出范围", 400)
-    return value
+    return int(round(value))
 
 
 def _question_targets(question, bank_columns, selected_keys) -> list[str]:

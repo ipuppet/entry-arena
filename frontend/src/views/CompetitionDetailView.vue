@@ -31,9 +31,6 @@ let socket = null
 let reconnectTimer = null
 let realtimeStopped = true
 let reconnectAttempts = 0
-let clockTimer = null
-let deadlineRefreshTimer = null
-const nowMs = ref(Date.now())
 
 const uuid = computed(() => route.params.uuid)
 const my = computed(() => comp.value?.my_participant || null)
@@ -48,36 +45,10 @@ const canEdit = computed(
   () => isCreator.value && (comp.value.status === 'draft' || comp.value.status === 'open')
 )
 const countdownConfigured = computed(() => Number(comp.value?.countdown_seconds || 0) > 0)
-const countdownSecondsLeft = computed(() => {
-  if (!comp.value || !countdownConfigured.value) return null
-  if (comp.value.status === 'running' && comp.value.deadline_at) {
-    return Math.max(0, Math.ceil((Date.parse(comp.value.deadline_at) - nowMs.value) / 1000))
-  }
-  if (comp.value.status === 'finished') return 0
-  return Number(comp.value.countdown_seconds)
-})
-const countdownText = computed(() => {
+const eachCountdownText = computed(() => {
   if (!countdownConfigured.value) return '不限时'
-  const total = Number(comp.value?.countdown_seconds || 0)
-  const left = countdownSecondsLeft.value
-  if (comp.value?.status === 'running' && left !== null) {
-    return left > 0 ? `剩余 ${formatDuration(left * 1000)}` : '倒计时结束，正在结算…'
-  }
-  if (comp.value?.status === 'finished') return `限时 ${formatCountdown(total)}（已结束）`
-  if (comp.value?.status === 'open') return `限时 ${formatCountdown(total)}（开始后倒计时）`
-  return `限时 ${formatCountdown(total)}`
+  return `每人 ${formatCountdown(Number(comp.value?.countdown_seconds || 0))}`
 })
-const isCountdownUrgent = computed(
-  () => comp.value?.status === 'running' && countdownSecondsLeft.value !== null && countdownSecondsLeft.value <= 30
-)
-
-function startClock() {
-  if (clockTimer) window.clearInterval(clockTimer)
-  nowMs.value = Date.now()
-  clockTimer = window.setInterval(() => {
-    nowMs.value = Date.now()
-  }, 250)
-}
 
 const realtimeLabel = computed(
   () =>
@@ -350,7 +321,6 @@ async function reload() {
 }
 
 onMounted(async () => {
-  startClock()
   await load()
   if (comp.value) startRealtime()
 })
@@ -362,25 +332,8 @@ watch(
   }
 )
 
-watch(countdownSecondsLeft, (left) => {
-  if (
-    left === 0 &&
-    comp.value?.status === 'running' &&
-    !deadlineRefreshTimer
-  ) {
-    // The websocket normally delivers the finished snapshot; this REST
-    // refresh is a fallback for a disconnected socket.
-    deadlineRefreshTimer = window.setTimeout(async () => {
-      deadlineRefreshTimer = null
-      if (comp.value?.status === 'running') await load(false)
-    }, 3000)
-  }
-})
-
 onBeforeUnmount(() => {
   stopRealtime()
-  if (clockTimer) window.clearInterval(clockTimer)
-  if (deadlineRefreshTimer) window.clearTimeout(deadlineRefreshTimer)
 })
 </script>
 
@@ -464,7 +417,7 @@ onBeforeUnmount(() => {
             <strong>比赛进行中。</strong>
             每位参赛者只能开始一次答题；创建者结束后，尚未提交的答题将记为未完成。
             <template v-if="countdownConfigured">
-              本场倒计时：<strong class="countdown-inline" :class="{ urgent: isCountdownUrgent }">{{ countdownText }}</strong>，归零时系统会自动强制提交所有进行中的答题并结束比赛。
+              每人限时：<strong class="countdown-inline">{{ eachCountdownText }}</strong>，从本人看到题目开始计时；归零时只自动强制提交该参赛者的答题。
             </template>
           </template>
           <template v-else>
@@ -561,10 +514,10 @@ onBeforeUnmount(() => {
           <div class="muted small">已填写非空白内容的格数 ÷ 比赛总格数</div>
         </div>
         <div class="card info-card">
-          <div class="info-label">倒计时</div>
-          <div class="info-value small-value" :class="{ 'countdown-urgent': isCountdownUrgent }">{{ countdownText }}</div>
+          <div class="info-label">每人限时</div>
+          <div class="info-value small-value">{{ eachCountdownText }}</div>
           <div class="muted small">
-            {{ countdownConfigured ? '归零后自动强制提交并结束比赛' : '未设置时限，由创建者手动结束' }}
+            {{ countdownConfigured ? '从本人开始答题时计时；到点仅强制提交本人答题' : '未设置时限，由创建者手动结束' }}
           </div>
         </div>
         <div class="card info-card">
@@ -609,7 +562,6 @@ onBeforeUnmount(() => {
         <div class="timeline">
           <span>创建：{{ formatDateTime(comp.created_at) }}</span>
           <span>开始：{{ formatDateTime(comp.started_at) }}</span>
-          <span v-if="comp.deadline_at">倒计时截止：{{ formatDateTime(comp.deadline_at) }}</span>
           <span>结束：{{ formatDateTime(comp.finished_at) }}</span>
         </div>
       </div>

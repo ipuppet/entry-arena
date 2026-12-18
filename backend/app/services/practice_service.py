@@ -102,7 +102,7 @@ def _require_active_competition_participant(
     if competition is None or competition.status != "running":
         raise ApiError("COMPETITION_FINISHED", "比赛已结束，本次答题不能再提交", 409)
     if not allow_deadline:
-        deadline = competition.deadline_at
+        deadline = session.attempt_deadline_at
         if deadline is not None and utcnow() > deadline:
             raise ApiError("COMPETITION_FINISHED", "比赛倒计时已结束，本次答题不能再提交", 409)
     participant = db.session.scalar(
@@ -497,7 +497,10 @@ def finish_session(session: AnswerSession, user: User, data: dict) -> AnswerSess
             if competition is not None:
                 competition_service.enforce_competition_deadline_locked(competition)
                 _refresh_session_or_404(session)
-            return _finish_session_locked(session, user, data)
+            finished = _finish_session_locked(session, user, data)
+            if competition is not None:
+                competition_service.finish_if_all_done_locked(competition)
+            return finished
     with _PRACTICE_LOCK:
         _refresh_session_or_404(session)
         return _finish_session_locked(session, user, data)
@@ -585,7 +588,7 @@ def _finish_session_locked(
     deadline_ms = None
     if session.competition_id is not None:
         competition = db.session.get(Competition, session.competition_id)
-        deadline = competition.deadline_at if competition is not None else None
+        deadline = session.attempt_deadline_at if competition is not None else None
         if deadline is not None:
             deadline_ms = max(
                 0,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid as uuid_lib
-from datetime import timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import column_property
@@ -68,9 +67,9 @@ class Competition(db.Model):
     # preference, True/False lets the creator allow or forbid going back to
     # edit an already committed row.
     allow_answer_revision = db.Column(db.Boolean, nullable=True, default=None)
-    # Countdown in seconds from ``started_at``.  0 means the room has no time
-    # limit.  When the deadline is reached the server force-submits every
-    # in-progress attempt and closes the competition.
+    # Per-participant countdown in seconds from that participant's first
+    # ``shown`` receipt.  0 means the room has no time limit.  When a
+    # participant's own deadline is reached, only that attempt is force-submitted.
     countdown_seconds = db.Column(db.Integer, nullable=False, default=0)
     started_at = db.Column(db.DateTime, nullable=True)
     finished_at = db.Column(db.DateTime, nullable=True)
@@ -87,13 +86,6 @@ class Competition(db.Model):
         order_by="CompetitionParticipant.id",
     )
     sessions = db.relationship("AnswerSession", back_populates="competition")
-
-    @property
-    def deadline_at(self):
-        """Scheduled end of the countdown, or None when the room is untimed."""
-        if not self.countdown_seconds or self.started_at is None:
-            return None
-        return self.started_at + timedelta(seconds=int(self.countdown_seconds))
 
     def to_dict(
         self, include_bank: bool = False, include_join_code: bool = False
@@ -114,7 +106,9 @@ class Competition(db.Model):
             "show_error_hints": self.show_error_hints,
             "allow_answer_revision": self.allow_answer_revision,
             "countdown_seconds": self.countdown_seconds or 0,
-            "deadline_at": to_iso(self.deadline_at),
+            # Countdowns are per participant.  There is deliberately no
+            # room-wide deadline; each attempt's session carries its own.
+            "deadline_at": None,
             "columns": [dict(column) for column in (self.columns or [])],
             "bank_uuid": self.bank.uuid if self.bank else None,
             "bank_name": self.bank_name,

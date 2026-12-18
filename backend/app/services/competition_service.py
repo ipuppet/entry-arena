@@ -574,82 +574,113 @@ def finish_competition(comp: Competition, user: User) -> Competition:
         return _finish_competition_locked(comp, user)
 
 
-def _force_finish_competition_locked(comp: Competition, now, deadline) -> Competition:
-    """Deadline path: finalize every in-progress attempt from stored progress.
+def _force_finish_due_attempts_locked(comp: Competition, now) -> bool:
+    """Finalize attempts whose own countdown plus grace has elapsed.
 
-    Unlike a manual host finish (which abandons unfinished attempts), the
-    countdown is the end of the attempt: whatever the participant had confirmed
-    is scored and the leaderboard includes them.
+    Unlike a manual host finish (which abandons unfinished attempts), a
+    participant's countdown ends only their own attempt: whatever they had
+    confirmed is scored.  Other participants, including people who have not
+    started answering yet, keep their own untouched time budget.
     """
     participants = db.session.scalars(
         select(CompetitionParticipant)
         .where(CompetitionParticipant.competition_id == comp.id)
         .options(selectinload(CompetitionParticipant.session))
     ).all()
+    changed = False
+    grace = timedelta(seconds=_deadline_grace_seconds())
     for participant in participants:
         if participant.status != "in_progress":
             continue
         session = participant.session
-        max_duration_ms = None
-        if deadline is not None and session.timing_started_at is not None:
-            max_duration_ms = max(
-                0,
-                int((deadline - session.timing_started_at).total_seconds() * 1000),
-            )
+        if session is None:
+            continue
+        deadline = session.attempt_deadline_at
+        if deadline is None or now < deadline + grace:
+            continue
+        max_duration_ms = max(
+            0,
+            int((deadline - session.timing_started_at).total_seconds() * 1000),
+        )
         practice_service.force_finish_session_locked(
             session,
             participant,
             now=now,
             max_duration_ms=max_duration_ms,
         )
-    comp.status = "finished"
-    comp.finished_at = deadline or now
-    comp.updated_at = now
-    db.session.commit()
-    return comp
+        changed = True
+    return changed
 
 
-def enforce_competition_deadline_locked(comp: Competition, now=None) -> bool:
-    """Force-finish *comp* when its countdown (plus grace) has elapsed."""
-    if comp is None or comp.status != "running":
+def finish_if_all_done_locked(comp: Competition, now=None) -> bool:
+    """Close a timed running competition once nobody is waiting or answering.
+
+    A participant who joined but never began keeps the room open so they can
+    still start with their full allotted time; the host can always finish the
+    room manually and abandon those no-shows.  Untimed competitions retain
+    their explicit host-controlled finish.
+    """
+    if comp is None or comp.status != "running" or not comp.countdown_seconds:
         return False
-    deadline = comp.deadline_at
-    if deadline is None:
+    remaining = db.session.scalar(
+        select(func.count())
+        .select_from(CompetitionParticipant)
+        .where(
+            CompetitionParticipant.competition_id == comp.id,
+            CompetitionParticipant.status.in_(("joined", "in_progress")),
+        )
+    )
+    if remaining:
         return False
     now = now or utcnow()
-    if now < deadline + timedelta(seconds=_deadline_grace_seconds()):
-        return False
-    _force_finish_competition_locked(comp, now, deadline)
+    comp.status = "finished"
+    comp.finished_at = now
+    comp.updated_at = now
+    db.session.commit()
     return True
 
 
+def enforce_competition_deadline_locked(comp: Competition, now=None) -> bool:
+    """Enforce every participant's own countdown for one running competition.
+
+    Returns True when an attempt was finalized or the room was closed, which
+    tells callers to broadcast a fresh snapshot.
+    """
+    if comp is None or comp.status != "running" or not comp.countdown_seconds:
+        return False
+    now = now or utcnow()
+    attempt_finished = _force_finish_due_attempts_locked(comp, now)
+    room_finished = finish_if_all_done_locked(comp, now)
+    return attempt_finished or room_finished
+
+
 def enforce_due_competitions(now=None) -> list[str]:
-    """Force-finish every timed running competition whose deadline passed.
+    """Finalize each timed attempt whose own deadline plus grace has passed.
 
     Safe to call from the background scheduler and from request paths; the
     competition lock plus a status re-check makes concurrent ticks harmless.
-    Returns the UUIDs of competitions that were finalized by this call.
+    Returns the UUIDs of competitions with a changed snapshot (an attempt or
+    the room was finalized) so the caller can publish them over WebSocket.
     """
     now = now or utcnow()
-    finished: list[str] = []
+    changed: list[str] = []
     with competition_guard():
         rows = db.session.scalars(
             select(Competition).where(
                 Competition.status == "running",
                 Competition.countdown_seconds > 0,
-                Competition.started_at.isnot(None),
             )
         ).all()
         for comp in rows:
             try:
                 if enforce_competition_deadline_locked(comp, now):
-                    finished.append(comp.uuid)
+                    changed.append(comp.uuid)
             except Exception:  # pragma: no cover - keep the ticker alive
                 db.session.rollback()
                 current_app.logger.exception(
                     "Failed to enforce competition deadline for %s", comp.uuid
                 )
-    return finished
+    return changed
 
 
 def _finish_competition_locked(comp: Competition, user: User) -> Competition:
@@ -694,9 +725,6 @@ def start_attempt(comp: Competition, user: User) -> dict:
 def _start_attempt_locked(comp: Competition, user: User) -> dict:
     if comp.status != "running":
         raise ApiError("COMPETITION_NOT_RUNNING", "比赛当前不在进行中", 409)
-    deadline = comp.deadline_at
-    if deadline is not None and utcnow() >= deadline:
-        raise ApiError("COMPETITION_FINISHED", "比赛倒计时已结束，不能再开始答题", 409)
     participant = _find_participant(comp, user)
     if participant is None:
         raise ApiError("NOT_PARTICIPANT", "请先加入比赛", 403)

@@ -206,12 +206,12 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 }
 ```
 
-- session 对象包含 `auto_submitted`：`true` 表示该次比赛答题在倒计时结束时由服务端强制提交（普通练习和普通提交为 `false`）。比赛 session 的嵌套 `competition` 快照包含 `countdown_seconds`（0 为不限时）与 `deadline_at`（比赛已开始时的 UTC ISO 截止时间，否则 `null`）。
+- session 对象包含 `auto_submitted`：`true` 表示该次比赛答题在倒计时结束时由服务端强制提交（普通练习和普通提交为 `false`）。比赛 session 的嵌套 `competition` 快照包含 `countdown_seconds`（0 为不限时）与 `deadline_at`（该参赛者的个人 UTC ISO 截止时间，仅在本人首次 `shown` 后出现，否则 `null`）。
 - **预览**：请求 `{ "bank_uuid": "…", "preview": true, "column_keys": [...]? }`。创建者（或管理员）可预览任意状态题库，其他用户可预览所有公开且已通过的题库；返回 `{ "preview": true, "bank": {...}, "columns": [...], "questions": [...] }`，**不创建 session、不计分、不入库**。预览同样支持按列筛选、默认全选。
 
 ### POST `/api/practice/sessions/{uuid}/shown`
 
-仅会话本人，题目已加载并可见时由前端确认。首次成功确认时服务端把当前收包时间写入 `timing_started_at`，开始官方计时；同一会话重复调用是幂等的，不会重置起点。未开始或已结束/失效的会话返回 `409`；已结束会话为 `SESSION_FINISHED`。比赛还需所属比赛仍为 `running`、未超过 `deadline_at` 且参赛记录仍为 `in_progress`（倒计时后返回 `409 COMPETITION_FINISHED`）。成功返回 `200 { "session": { ... } }`，其中包含 `timing_started_at`、`server_elapsed_ms`、`checkpoint_seq`、`checkpoint_hash`。
+仅会话本人，题目已加载并可见时由前端确认。首次成功确认时服务端把当前收包时间写入 `timing_started_at`，开始官方计时；同一会话重复调用是幂等的，不会重置起点。未开始或已结束/失效的会话返回 `409`；已结束会话为 `SESSION_FINISHED`。比赛还需所属比赛仍为 `running`、未超过本人的 `deadline_at` 且参赛记录仍为 `in_progress`（超过个人倒计时后返回 `409 COMPETITION_FINISHED`）。成功返回 `200 { "session": { ... } }`，其中包含 `timing_started_at`、`server_elapsed_ms`、`checkpoint_seq`、`checkpoint_hash`。
 
 ### POST `/api/practice/sessions/{uuid}/checkpoints`
 
@@ -281,7 +281,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### GET `/api/practice/sessions?status=&page=&page_size=`
 
-个人历史（只含自己的记录，含进行中、已完成与已放弃的会话；已取消的会话不存在），按开始时间倒序。每项为 session 字段；若属于比赛则 `competition` 为 `{uuid,title,status,show_error_hints,allow_answer_revision,countdown_seconds,deadline_at}`。
+个人历史（只含自己的记录，含进行中、已完成与已放弃的会话；已取消的会话不存在），按开始时间倒序。每项为 session 字段；若属于比赛则 `competition` 为 `{uuid,title,status,show_error_hints,allow_answer_revision,countdown_seconds,deadline_at}`，其中 `deadline_at` 是该次答题的个人截止时间。
 
 ### GET `/api/practice/sessions/{uuid}`
 
@@ -327,7 +327,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 }
 ```
 
-> 注意：`min_accuracy` 与 `min_completion_rate` 都是 0–1 的小数（`0.5` 表示 50%，`0.8` 表示 80%），前端以百分比输入后转换为小数提交。`visibility=public` 的比赛显示在列表且可直接加入；`visibility=private` 的比赛不在未参加者的列表中显示，但创建者、管理员及已加入的参赛者仍可见。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`；公开比赛只能直接加入，私有比赛必须提交邀请码加入。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。`countdown_seconds` 为 0 表示不限时，否则是 1–86400 的整数秒；`deadline_at` 仅在比赛开始后（`running`/`finished`）有值，为 `started_at + countdown_seconds` 的 UTC ISO 时间，完成后保留截止时间。倒计时与其它设置一样仅在 `draft`/`open` 可改，开始后锁定；前端设置单位为分钟并换算为秒。
+> 注意：`min_accuracy` 与 `min_completion_rate` 都是 0–1 的小数（`0.5` 表示 50%，`0.8` 表示 80%），前端以百分比输入后转换为小数提交。`visibility=public` 的比赛显示在列表且可直接加入；`visibility=private` 的比赛不在未参加者的列表中显示，但创建者、管理员及已加入的参赛者仍可见。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`；公开比赛只能直接加入，私有比赛必须提交邀请码加入。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。`countdown_seconds` 为 0 表示不限时，否则是 1–86400 的整数秒，是每位参赛者的限时；比赛对象顶层的 `deadline_at` 恒为 `null`（没有房级统一截止时间）。个人截止时间在 session 的嵌套 `competition.deadline_at` 中返回，等于该 session 的 `timing_started_at + countdown_seconds`（首次 `shown` 前为 `null`）。限时与其它设置一样仅在 `draft`/`open` 可改，开始后锁定；前端设置单位为分钟并换算为秒。
 
 `my_participant`（未加入为 `null`）：
 
@@ -410,11 +410,11 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/competitions/{uuid}/sessions`
 
-需登录；比赛 `running` 且未超过倒计时截止时间、当前用户已加入且从未开始过（`participant.session_id` 为空）；套题与所选列必须仍可用。成功 `201 { "session": {...}, "columns": [...], "questions": [...] }`，创建一次计分 session，按比赛创建者选定的列快照题目目标并快照阈值（`min_speed_cpm` / `min_accuracy` / `min_completion_rate`）。重复开始 `409 ALREADY_PARTICIPATED`，未加入 `403 NOT_PARTICIPANT`，比赛不在进行中 `409 COMPETITION_NOT_RUNNING`。
+需登录；比赛 `running`、当前用户已加入且从未开始过（`participant.session_id` 为空）；套题与所选列必须仍可用。开始比赛后没有房级截止时间，晚到的参赛者开始答题时从首次 `shown` 取得完整的个人限时。成功 `201 { "session": {...}, "columns": [...], "questions": [...] }`，创建一次计分 session，按比赛创建者选定的列快照题目目标并快照阈值（`min_speed_cpm` / `min_accuracy` / `min_completion_rate`）。重复开始 `409 ALREADY_PARTICIPATED`，未加入 `403 NOT_PARTICIPANT`，比赛不在进行中 `409 COMPETITION_NOT_RUNNING`。
 
 ### 参赛者状态与排行榜
 
-- `joined`：已加入未开始答题；`in_progress`：答题中（`session_uuid` 指向自己的 session）；`finished`：已提交（含倒计时到点由服务端强制提交，其 session `auto_submitted=true`）；`abandoned`：创建者手动结束比赛时尚未提交。
+- `joined`：已加入未开始答题；`in_progress`：答题中（`session_uuid` 指向自己的 session）；`finished`：已提交（含倒计时到点由服务端强制提交，其 session `auto_submitted=true`）；`abandoned`：创建者手动结束比赛时尚未提交。限时比赛中，全员均已完赛或放弃时房间自动结束；仅已加入但未开始的人不会消耗时限，并会使房间保持开放直到其开始或创建者手动结束。不限时比赛仍由创建者手动结束。
 - `leaderboard` 是数组，每项为 participant 字段 + `user`（`uuid,username,nickname,branch`）+ 完赛者的 `rank`（从 1 开始）。排序：所有 `finished` 在前，依次按 `score` 降序、`speed_cpm` 降序、`accuracy` 降序、`duration_ms` 升序；其他状态排后、`rank` 为空。
 - 未达阈值的完赛者：`score=0`、`raw_score` 保留未计门槛的净正确工作量分（0–100，不会为负）、`thresholds_met` 记录在 session 中。比赛 `accuracy` 与练习一致：计分项截至最后一个非空输入所在格，之后未完成格不计入分母；速度异常（`speed_plausible=false`）或完成度不足也判为未达阈值；`speed_cpm` 用时由服务端计时。participant / leaderboard 另返回 `completed_cells`、`completion_rate` 与 `overall_accuracy`。达到阈值时 `score=raw_score`；完成度不另乘得分。
 
@@ -492,7 +492,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 - 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用可重入锁，并在锁内刷新数据库状态，关闭并发状态转换与删除竞态窗口；普通练习创建/完成/取消用练习锁（锁顺序：比赛→练习），题库写操作用题库锁，管理员用户/最后管理员校验用管理员用户锁，配额检查与创建在同一把锁内；这些锁均为单进程线程锁，部署固定单 worker。
 - 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 按 `user_id` 撤回 WebSocket，快照复核版本；WS 每用户最多 4 个、全局最多 32 个（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限关闭码 4429。
 - 反向代理：`TRUSTED_PROXY_HOPS` 默认 0（不信任 `X-Forwarded-*`）；仅在可信 Nginx 等代理后用该变量设置层数，Werkzeug `ProxyFix` 会重写请求的 remote_addr/scheme/host，使限流与审计使用真实客户端 IP。限流器的预留/释放是原子操作并定期清理过期键。用户名统一转小写（大小写不敏感）。Origin 校验比较完整 `scheme://host[:port]` 而不是只比较 netloc。
-- 限时比赛：`countdown_seconds` 从 `started_at` 起算；后台守护线程默认每 1 秒检查到点比赛（`COMPETITION_SCHEDULER_INTERVAL_SECONDS`），宽限期默认 2 秒（`COMPETITION_DEADLINE_GRACE_SECONDS`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，`finished_at` 记为 `deadline_at`，并广播 WebSocket 快照。宽限期外已到点的比赛拒绝 shown/checkpoints，finish 先触发强制提交再幂等返回已提交结果。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
+- 限时比赛：`countdown_seconds` 从每位参赛者自己的首次 `shown` 起算，个人截止时间为 `timing_started_at + countdown_seconds`；开始比赛不会开始计时。后台守护线程默认每 1 秒检查到点参赛者（`COMPETITION_SCHEDULER_INTERVAL_SECONDS`），宽限期默认 2 秒（`COMPETITION_DEADLINE_GRACE_SECONDS`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，仅该参赛者 `auto_submitted=true`。其他已开始或尚未开始的参赛者不受影响。任一参赛者被强制提交或全员完成导致房间结束时广播 WebSocket 快照。宽限期外该参赛者的 shown/checkpoints 返回 `409 COMPETITION_FINISHED`，finish 先触发强制提交再幂等返回已提交结果；尚未开始的参赛者仍可开始并得到完整限时。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
 - `duration_ms` 以首次 `shown` 的服务端收包时间为起点，终点优先取服务端已确认且内容与最终答案一致的完成分段收包时间，否则取首次被接受的 `finish` 服务端收包时间（限时比赛到达截止时间时封顶）；分段确认使用链式摘要和服务端收包时间线；提交输入不限长度，错误/超长格按严格相等判错；练习与比赛统一以截至最后一个非空输入所在格的计分项为正确率分母；速度、加权单位只统计正确格，加权速度超过合理上限时速度系数归零。
 - 普通练习未完成会话可通过取消接口删除，取消不计入历史与统计；比赛答题不能取消，但可退出后继续。
 - 每个用户最多 10 个未完成练习（超时普通练习自动置为 `abandoned` 释放额度）、最多 5000 条练习记录（`MAX_ACTIVE_SESSIONS` / `MAX_SESSIONS_PER_USER` / `STALE_SESSION_HOURS` 可配置）。

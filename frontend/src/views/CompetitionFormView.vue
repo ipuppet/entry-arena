@@ -223,7 +223,7 @@ onMounted(load)
       </div>
 
       <div class="form-row">
-        <label class="form-label" for="comp-countdown">倒计时（分钟）</label>
+        <label class="form-label" for="comp-countdown">每人限时（分钟）</label>
         <input
           id="comp-countdown"
           v-model.number="countdownMinutes"
@@ -235,7 +235,7 @@ onMounted(load)
           style="max-width: 240px"
         />
         <div class="form-hint">
-          0 表示不限时。倒计时从创建者点击「开始比赛」时起算；归零后系统会自动强制提交所有进行中的答题并结束比赛，未提交的答题按服务器已确认的最新进度计分。比赛开始后倒计时锁定。
+          0 表示不限时。每位参赛者从本人看到题目时开始计时，并拥有完整的限时时长；到点后只自动强制提交该参赛者的答题。未提交的答题按服务器已确认的最新进度计分。比赛开始后限时锁定。
         </div>
       </div>
 
@@ -359,8 +359,8 @@ onMounted(load)
       </div>
 
       <div class="threshold-preview notice-warn">
-        <strong>倒计时：</strong>
-        {{ Number(countdownMinutes) > 0 ? `${Number(countdownMinutes)} 分钟，到点自动强制提交` : '不限时' }}；
+        <strong>每人限时：</strong>
+        {{ Number(countdownMinutes) > 0 ? `${Number(countdownMinutes)} 分钟，从本人开始答题时计，到点仅强制提交本人答题` : '不限时' }}；
         <strong>当前阈值：</strong>
         速度 ≥ {{ Number(minSpeedCpm) || 0 }} 字符/分钟，正确率 ≥
         {{ formatAccuracy(accuracyPercentToRatio()) }}，完成度 ≥

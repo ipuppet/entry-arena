@@ -1,4 +1,4 @@
-"""Timed competitions: countdown settings, grace finish and force-submit."""
+"""Timed competitions: per-participant countdown, grace finish and force-submit."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _parse_iso(value):
     return datetime.fromisoformat(value.replace("Z", ""))
 
 
-def test_countdown_setting_validation_and_deadline_metadata(app, make_user):
+def test_countdown_setting_validation_and_per_attempt_deadline_metadata(app, make_user):
     alice, bank = _approved_bank(app, make_user)
     base = {"title": "限时赛", "bank_uuid": bank["uuid"]}
 
@@ -62,7 +62,6 @@ def test_countdown_setting_validation_and_deadline_metadata(app, make_user):
     comp = response.get_json()["competition"]
     comp_uuid = comp["uuid"]
     assert comp["countdown_seconds"] == 120
-    # The countdown starts when the host starts the room, not at creation.
     assert comp["deadline_at"] is None
 
     response = alice.put(
@@ -70,15 +69,15 @@ def test_countdown_setting_validation_and_deadline_metadata(app, make_user):
     )
     assert response.status_code == 200, response.get_json()
     assert response.get_json()["competition"]["countdown_seconds"] == 90
-    assert response.get_json()["competition"]["deadline_at"] is None
 
     assert alice.post(f"/api/competitions/{comp_uuid}/publish").status_code == 200
     assert alice.post(f"/api/competitions/{comp_uuid}/join").status_code == 200
     assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
     started = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
     assert started["status"] == "running"
-    assert started["deadline_at"] is not None
-    assert (_parse_iso(started["deadline_at"]) - _parse_iso(started["started_at"])) == timedelta(seconds=90)
+    assert started["started_at"] is not None
+    # Starting the room does not consume any participant's answering time.
+    assert started["deadline_at"] is None
 
     # The countdown is locked once the room starts, like every other setting.
     locked = alice.put(
@@ -90,9 +89,20 @@ def test_countdown_setting_validation_and_deadline_metadata(app, make_user):
     assert response.status_code == 201
     session = response.get_json()["session"]
     assert session["competition"]["countdown_seconds"] == 90
-    assert session["competition"]["deadline_at"] == started["deadline_at"]
+    # Merely creating an attempt does not start its clock either.
+    assert session["competition"]["deadline_at"] is None
+    assert session["timing_started_at"] is None
 
-    # Untimed rooms keep the old manual-finish behavior and are ignored by the ticker.
+    shown = show_practice(alice, session["uuid"])
+    deadline = shown["competition"]["deadline_at"]
+    assert deadline is not None
+    assert (
+        _parse_iso(deadline) - _parse_iso(shown["timing_started_at"])
+    ) == timedelta(seconds=90)
+    # A repeated shown receipt is idempotent and cannot reset the countdown.
+    assert show_practice(alice, session["uuid"])["competition"]["deadline_at"] == deadline
+
+    # Untimed rooms keep manual-finish behavior and are ignored by the ticker.
     untimed = alice.post(
         "/api/competitions", json={"title": "不限时", "bank_uuid": bank["uuid"]}
     ).get_json()["competition"]
@@ -107,10 +117,15 @@ def test_countdown_setting_validation_and_deadline_metadata(app, make_user):
         )
     assert comp_uuid in ticked
     assert untimed["uuid"] not in ticked
-    assert alice.get(f"/api/competitions/{untimed['uuid']}").get_json()["competition"]["status"] == "running"
+    assert (
+        alice.get(f"/api/competitions/{untimed['uuid']}").get_json()["competition"]["status"]
+        == "running"
+    )
 
 
-def test_deadline_force_submits_latest_confirmed_progress(app, make_user):
+def test_deadline_force_submits_only_the_due_attempt_and_late_start_keeps_full_time(
+    app, make_user
+):
     alice, bank = _approved_bank(app, make_user)
     bob = app.test_client()
     register(bob, "bob")
@@ -123,6 +138,9 @@ def test_deadline_force_submits_latest_confirmed_progress(app, make_user):
     assert bob.post(f"/api/competitions/{comp_uuid}/join").status_code == 200
     assert alice.post(f"/api/competitions/{comp_uuid}/join").status_code == 200
     assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
+
+    # Bob begins immediately, then spends all 10 seconds answering.  Alice has
+    # joined but is still reading the room; her time must not run down.
     attempt = bob.post(f"/api/competitions/{comp_uuid}/sessions")
     assert attempt.status_code == 201, attempt.get_json()
     session_uuid = attempt.get_json()["session"]["uuid"]
@@ -153,51 +171,42 @@ def test_deadline_force_submits_latest_confirmed_progress(app, make_user):
     with app.app_context():
         comp_row = db.session.query(Competition).filter_by(uuid=comp_uuid).one()
         session_row = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
-        # Move the room start (and the authoritative timing origin) 11s into the
-        # past so its 10s deadline is now 1s ago, still inside the 2s grace.
-        origin = utcnow() - timedelta(seconds=11)
-        comp_row.started_at = origin
+        # The room started 30s ago, but Bob's own countdown began 20s ago.
+        origin = utcnow() - timedelta(seconds=20)
+        comp_row.started_at = utcnow() - timedelta(seconds=30)
         session_row.timing_started_at = origin
         db.session.commit()
-        deadline = comp_row.deadline_at
-        assert deadline is not None
+        deadline = session_row.attempt_deadline_at
+        assert deadline == origin + timedelta(seconds=10)
         expected_duration_ms = 10000
 
-    # Still inside the grace window: nothing has been forced yet, and a
-    # participant who has not started cannot begin an attempt after the deadline.
+    # Inside Bob's grace window nothing is forced yet.
     with app.app_context():
         assert competition_service.enforce_due_competitions(
             now=deadline + timedelta(seconds=1)
         ) == []
-    late_start = alice.post(f"/api/competitions/{comp_uuid}/sessions")
-    assert late_start.status_code == 409
-    assert late_start.get_json()["error"]["code"] == "COMPETITION_FINISHED"
-    assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["status"] == "running"
 
+    # After Bob's grace window only Bob's attempt is finalized; Alice has not
+    # started yet and the room remains open for her.
     with app.app_context():
         finished = competition_service.enforce_due_competitions(
             now=deadline + timedelta(seconds=3)
         )
     assert finished == [comp_uuid]
+    assert bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["status"] == "running"
 
     with app.app_context():
         row = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
         assert row.status == "finished"
         assert row.auto_submitted is True
         assert row.duration_ms == expected_duration_ms
-        # Cell matches are exact: row 1 gives 2 correct cells; the draft's
-        # non-blank "李" is the 3rd in-scope cell and is wrong.  Its blank
-        # amount is trailing/unfinished and stays outside the accuracy denominator.
         assert row.correct_cells == 2
         assert row.wrong_cells == 1
         assert row.total_cells == 4
         assert row.counted_cells == 3
         assert row.accuracy == 0.6667
-        # This room uses the default 80% completion threshold. Only 3 of 4
-        # cells contain non-whitespace input, so the effective score is gated.
         assert row.completed_cells == 3
         assert row.completion_rate == 0.75
-        assert row.min_completion_rate == 0.8
         assert row.thresholds_met is False
         assert row.score == 0
         assert row.raw_score > 0
@@ -209,18 +218,18 @@ def test_deadline_force_submits_latest_confirmed_progress(app, make_user):
     assert detail["status"] == "finished"
     assert detail["answers"][0]["input_values"] == ["张三", "1250.50"]
     assert detail["answers"][1]["input_values"] == ["李", ""]
-
-    competition = bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
-    assert competition["status"] == "finished"
-    assert competition["finished_at"] == competition["deadline_at"]
-    bob_row = next(p for p in competition["leaderboard"] if p["user"]["username"] == "bob")
+    bob_row = next(
+        p
+        for p in bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["leaderboard"]
+        if p["user"]["username"] == "bob"
+    )
     assert bob_row["status"] == "finished"
-    assert bob_row["rank"] == 1
+    assert bob_row["score"] == 0
     assert bob_row["correct_cells"] == 2
     assert bob_row["total_cells"] == 4
 
-    # Late progress is rejected, and a retried finish is the same idempotent
-    # result rather than a rescore with different answers.
+    # Bob cannot add progress after his own deadline; retrying his finish is
+    # idempotent and cannot replace the forced result with a late payload.
     late_checkpoint = bob.post(
         f"/api/practice/sessions/{session_uuid}/checkpoints",
         json={
@@ -237,8 +246,34 @@ def test_deadline_force_submits_latest_confirmed_progress(app, make_user):
     assert retried_session["checkpoint_hash"] == detail["checkpoint_hash"]
     assert retried_session["total_cells"] == 4
 
+    # Alice may now begin late and still receives her full 10 seconds measured
+    # from her own shown receipt, not from the host's earlier start button.
+    alice_attempt = alice.post(f"/api/competitions/{comp_uuid}/sessions")
+    assert alice_attempt.status_code == 201, alice_attempt.get_json()
+    alice_session = alice_attempt.get_json()["session"]
+    alice_shown = show_practice(alice, alice_session["uuid"])
+    alice_deadline = _parse_iso(alice_shown["competition"]["deadline_at"])
+    assert alice_deadline - _parse_iso(alice_shown["timing_started_at"]) == timedelta(seconds=10)
+    assert alice_deadline > deadline + timedelta(seconds=3)
 
-def test_finish_within_grace_is_scored_with_duration_capped_at_deadline(app, make_user):
+    response = finish_practice(
+        alice,
+        alice_session["uuid"],
+        [
+            {"seq": 1, "inputs": ["张三", "1250.50"]},
+            {"seq": 2, "inputs": ["李四", "0.99"]},
+        ],
+    )
+    assert response.status_code == 200, response.get_json()
+    competition = bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    assert competition["status"] == "finished"
+    assert competition["finished_at"] is not None
+    bob_row = next(p for p in competition["leaderboard"] if p["user"]["username"] == "bob")
+    assert bob_row["status"] == "finished"
+    assert bob_row["score"] == 0
+
+
+def test_finish_within_grace_is_capped_at_the_attempts_own_countdown(app, make_user):
     alice, bank = _approved_bank(app, make_user)
     bob = app.test_client()
     register(bob, "bob")
@@ -256,12 +291,14 @@ def test_finish_within_grace_is_scored_with_duration_capped_at_deadline(app, mak
     with app.app_context():
         comp_row = db.session.query(Competition).filter_by(uuid=comp_uuid).one()
         session_row = db.session.query(AnswerSession).filter_by(uuid=session_uuid).one()
-        # The room began 11 seconds ago: its 10s deadline passed 1s ago, still
-        # inside the 2s grace window.  Timing began at the room start too.
+        # Bob began 11 seconds ago: his 10s deadline passed 1s ago, still
+        # inside the grace window.  The room has been running much longer.
         origin = utcnow() - timedelta(seconds=11)
-        comp_row.started_at = origin
+        comp_row.started_at = utcnow() - timedelta(seconds=60)
         session_row.timing_started_at = origin
         db.session.commit()
+        attempt_deadline = origin + timedelta(seconds=10)
+        assert session_row.attempt_deadline_at == attempt_deadline
 
     response = finish_practice(
         bob,
@@ -279,19 +316,17 @@ def test_finish_within_grace_is_scored_with_duration_capped_at_deadline(app, mak
     assert result["correct_cells"] == 4
     assert result["thresholds_met"] is True
 
-    # The room is still running until the grace window closes, then the ticker
-    # closes it without touching the already-finished attempt.
-    with app.app_context():
-        deadline = (
-            db.session.query(Competition).filter_by(uuid=comp_uuid).one().deadline_at
-        )
-    with app.app_context():
-        assert competition_service.enforce_due_competitions(
-            now=deadline + timedelta(seconds=3)
-        ) == [comp_uuid]
+    # Bob was the only participant, so completing his attempt closes the room
+    # without waiting for his grace window or overwriting his normal finish.
     competition = bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
     assert competition["status"] == "finished"
-    assert competition["finished_at"] == competition["deadline_at"]
-    bob_row = next(p for p in competition["leaderboard"] if p["user"]["username"] == "bob")
+    assert competition["finished_at"] is not None
+    assert competition["deadline_at"] is None
+    with app.app_context():
+        assert competition_service.enforce_due_competitions(
+            now=attempt_deadline + timedelta(seconds=3)
+        ) == []
+    detail = bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    bob_row = next(p for p in detail["leaderboard"] if p["user"]["username"] == "bob")
     assert bob_row["status"] == "finished"
     assert bob_row["score"] == result["score"]

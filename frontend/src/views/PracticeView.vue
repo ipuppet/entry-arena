@@ -57,9 +57,10 @@ function stopClock() {
 
 const elapsedText = computed(() => formatDuration(elapsedMs.value))
 
-// Competition-level countdown anchored to the server deadline.  The local
-// clock only drives the display and the moment we ask the server to finish;
-// the server remains authoritative for the actual force-submit.
+// Each participant's countdown is anchored to their own server deadline,
+// which starts at their ``shown`` receipt.  The local clock only drives the
+// display and the moment we ask the server to finish; the server remains
+// authoritative for the actual force-submit.
 const countdownRemainingMs = computed(() => {
   const comp = session.value?.competition
   if (!comp || !Number(comp.countdown_seconds) || !comp.deadline_at) return null

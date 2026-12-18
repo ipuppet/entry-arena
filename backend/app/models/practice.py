@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid as uuid_lib
+from datetime import timedelta
 
 from app.extensions import db
 from app.services import scoring
@@ -98,6 +99,21 @@ class AnswerSession(db.Model):
         passive_deletes=True,
     )
 
+    @property
+    def attempt_deadline_at(self):
+        """Countdown deadline for this participant, starting when they see the task.
+
+        The room clock does not consume a participant's allotted time.  Before
+        ``shown`` records the authoritative start there is no deadline yet.
+        """
+        competition = self.competition
+        if competition is None or self.timing_started_at is None:
+            return None
+        seconds = int(competition.countdown_seconds or 0)
+        if seconds <= 0:
+            return None
+        return self.timing_started_at + timedelta(seconds=seconds)
+
     def to_dict(self, include_answers: bool = False, include_user: bool = False) -> dict:
         competition_override = (
             self.competition.show_error_hints if self.competition is not None else None
@@ -179,7 +195,9 @@ class AnswerSession(db.Model):
                     "show_error_hints": self.competition.show_error_hints,
                     "allow_answer_revision": self.competition.allow_answer_revision,
                     "countdown_seconds": self.competition.countdown_seconds or 0,
-                    "deadline_at": to_iso(self.competition.deadline_at),
+                    # Nested under the session, this is the participant's own
+                    # deadline rather than a room-wide cutoff.
+                    "deadline_at": to_iso_ms(self.attempt_deadline_at),
                 }
                 if self.competition
                 else None

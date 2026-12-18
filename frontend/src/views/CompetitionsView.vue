@@ -20,7 +20,7 @@ const router = useRouter()
 function countdownLabel(seconds) {
   const value = Number(seconds || 0)
   if (!value) return '不限时'
-  return `限时 ${formatCountdown(value)}`
+  return `每人限时 ${formatCountdown(value)}`
 }
 
 const items = ref([])

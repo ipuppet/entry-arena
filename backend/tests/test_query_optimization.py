@@ -199,7 +199,6 @@ def test_copy_scoring_from_session_mirrors_every_scoring_field(app, make_user):
             "accuracy": 0.75,
             "weighted_speed_cpm": 122.0,
             "speed_factor": 0.1414,
-            "accuracy_factor": 0.335,
             "duration_ms": 60000,
             "counted_cells": 4,
             "completed_cells": 4,

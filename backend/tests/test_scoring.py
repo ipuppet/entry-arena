@@ -42,7 +42,6 @@ def test_summarize_scores_net_correct_work_on_zero_to_hundred_scale():
     assert summary["counted_cells"] == 4
     assert summary["accuracy"] == 0.75
     assert summary["overall_accuracy"] == 0.5
-    assert summary["accuracy_denominator"] == 4
     assert summary["total_cells"] == 6
     # 5 correct chars ("张三001") + 2 correct chars ("李四"); wrong/extra is 0.
     assert summary["total_chars"] == 7
@@ -50,8 +49,6 @@ def test_summarize_scores_net_correct_work_on_zero_to_hundred_scale():
     assert summary["weighted_units"] == 74
     assert summary["weighted_speed_cpm"] == 74.0
     assert summary["speed_factor"] == 0.0884
-    # accuracy_factor is a retained diagnostic only; it no longer multiplies.
-    assert summary["accuracy_factor"] == 0.335
     assert summary["raw_score"] == 8.8
     assert summary["score"] == 8.8
     assert summary["raw_score"] == round(
@@ -69,7 +66,6 @@ def test_summarize_scores_net_correct_work_on_zero_to_hundred_scale():
     assert empty["speed_cpm"] == 0
     assert empty["weighted_speed_cpm"] == 0.0
     assert empty["speed_factor"] == 0.0
-    assert empty["accuracy_factor"] == 0.0
 
 
 def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
@@ -225,25 +221,6 @@ def test_character_weights_measure_correct_work_only():
     assert digits["raw_score"] == 2.2
 
 
-def test_accuracy_factor_remains_a_pure_diagnostic_curve():
-    assert scoring.accuracy_factor(0.0) == 0.0
-    assert scoring.accuracy_factor(0.25) == 0.0
-    assert scoring.accuracy_factor(0.5) == 0.0
-    assert scoring.accuracy_factor(0.6) == pytest.approx(0.06)
-    assert scoring.accuracy_factor(0.7) == pytest.approx(0.22)
-    assert scoring.accuracy_factor(0.75) == pytest.approx(0.335)
-    assert scoring.accuracy_factor(0.8) == pytest.approx(0.45)
-    assert scoring.accuracy_factor(0.9) == pytest.approx(0.70)
-    assert scoring.accuracy_factor(0.95) == pytest.approx(0.85)
-    assert scoring.accuracy_factor(0.98) == pytest.approx(0.95)
-    assert scoring.accuracy_factor(1.0) == pytest.approx(1.0)
-    assert scoring.accuracy_factor(-1) == 0.0
-    assert scoring.accuracy_factor(2) == 1.0
-    values = [scoring.accuracy_factor(i / 100) for i in range(101)]
-    assert all(later >= earlier for earlier, later in zip(values, values[1:]))
-    assert scoring.accuracy_factor(1.0) - scoring.accuracy_factor(0.9) == pytest.approx(0.30)
-
-
 def test_speed_factor_saturates_and_never_exceeds_one():
     assert scoring.speed_factor(0) == 0.0
     assert scoring.speed_factor(-10) == 0.0
@@ -268,7 +245,6 @@ def test_speed_factor_saturates_and_never_exceeds_one():
     assert zero_duration["speed_cpm"] == 0
     assert zero_duration["weighted_speed_cpm"] == 0.0
     assert zero_duration["speed_factor"] == 0.0
-    assert zero_duration["accuracy_factor"] == 1.0
     assert zero_duration["raw_score"] == 0.0
 
 

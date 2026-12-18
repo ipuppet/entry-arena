@@ -211,7 +211,6 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     assert session["score"] == 11.5
     assert session["raw_score"] == 11.5
     assert session["accuracy"] == 0.75
-    assert session["accuracy_factor"] == 0.335
     assert session["total_chars"] == 11
     assert session["speed_cpm"] == 11
     # The measured duration includes a few milliseconds of test-client
@@ -300,7 +299,6 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     # Correct weight units: "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
     assert bob_result["weighted_speed_cpm"] == pytest.approx(122.0, rel=0.01)
     assert bob_result["speed_factor"] == pytest.approx(0.1414, rel=0.01)
-    assert bob_result["accuracy_factor"] == 1.0
     assert bob_result["raw_score"] == 14.1
     assert bob_result["score"] == 14.1
 
@@ -322,7 +320,6 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     assert alice_result["wrong_cells"] == 1
     assert alice_result["weighted_speed_cpm"] == pytest.approx(98.0, rel=0.01)
     assert alice_result["speed_factor"] == pytest.approx(0.1153, rel=0.01)
-    assert alice_result["accuracy_factor"] == 0.335
     assert alice_result["raw_score"] == 11.5
     assert alice_result["accuracy"] == 0.75
     assert alice_result["thresholds_met"] is False
@@ -548,7 +545,6 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert result["wrong_cells"] == 3
     assert result["counted_cells"] == 4
     assert result["accuracy"] == 0.25
-    assert result["accuracy_factor"] == 0.0
     assert result["total_chars"] == 7
     assert result["speed_cpm"] == 7
     assert result["weighted_speed_cpm"] == pytest.approx(42.0, rel=0.01)
@@ -579,7 +575,6 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert result["score"] == 0.0
     assert result["total_chars"] == 0
     assert result["weighted_speed_cpm"] == 0.0
-    assert result["accuracy_factor"] == 0.0
 
 
 def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
@@ -636,7 +631,6 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert result["speed_cpm"] == 31
     assert result["weighted_speed_cpm"] == pytest.approx(189.0, rel=0.01)
     assert result["speed_factor"] == pytest.approx(0.2104, rel=0.01)
-    assert result["accuracy_factor"] == 0.335
     assert result["raw_score"] == 21.0
     assert result["correct_cells"] == 3
     assert result["wrong_cells"] == 1

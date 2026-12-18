@@ -7,10 +7,10 @@ multiplying several independent ratio factors:
   target's difficulty-weighted units; a wrong, blank, or unfinished cell
   contributes zero.  Errors and missing work therefore lower the score
   naturally, without double-penalising accuracy and completion separately.
-* ``net_weighted_speed_cpm`` is the weighted units of correct cells per
-  minute.  ``net_speed_cpm`` (stored as ``speed_cpm``) is the plain
-  non-whitespace character rate of correct cells per minute.
-* ``score = 100 × (1 − e^(−net_weighted_speed_cpm / 800))``.  The result is
+* ``weighted_speed_cpm`` is the weighted units of correct cells per minute.
+  ``speed_cpm`` is the plain non-whitespace character rate of correct cells
+  per minute.
+* ``score = 100 × (1 − e^(−weighted_speed_cpm / 800))``.  The result is
   bounded in ``[0, 100]`` and rewards both faster and more complete correct
   work: doing more correct cells at the same duration always increases the
   score, while extra wrong typing consumes time and cannot earn units.
@@ -57,21 +57,6 @@ SPEED_SCALE_UNITS = 800.0
 # finish score zero instead of 100.
 MAX_WEIGHTED_SPEED_CPM = 6000.0
 
-# Legacy piecewise-linear accuracy-factor anchors (accuracy → factor), kept
-# for compatibility with stored diagnostics.  New scores never multiply by
-# this factor: accuracy already affects net correct-work units.
-ACCURACY_FACTOR_ANCHORS = (
-    (0.00, 0.00),
-    (0.50, 0.00),
-    (0.60, 0.06),
-    (0.70, 0.22),
-    (0.80, 0.45),
-    (0.90, 0.70),
-    (0.95, 0.85),
-    (0.98, 0.95),
-    (1.00, 1.00),
-)
-
 MAX_SCORE = 100.0
 
 
@@ -108,26 +93,6 @@ def _char_weight_units(char: str) -> int:
 def weight_units(value) -> int:
     """Sum of difficulty weight units of all non-whitespace characters."""
     return sum(_char_weight_units(char) for char in str(value or ""))
-
-
-def accuracy_factor(accuracy: float) -> float:
-    """Legacy diagnostic accuracy factor in ``[0, 1]``.
-
-    ``accuracy`` is clamped to ``[0, 1]``.  The function interpolates between
-    :data:`ACCURACY_FACTOR_ANCHORS`, so it is continuous and monotonically
-    non-decreasing; accuracy at or below 0.5 yields 0.  It is not part of the
-    current score formula; new scoring uses only net correct-work speed.
-    """
-    a = max(0.0, min(1.0, float(accuracy or 0.0)))
-    anchors = ACCURACY_FACTOR_ANCHORS
-    if a <= anchors[0][0]:
-        return anchors[0][1]
-    for (a0, f0), (a1, f1) in zip(anchors, anchors[1:]):
-        if a <= a1:
-            if a1 <= a0:
-                return f1
-            return f0 + (f1 - f0) * (a - a0) / (a1 - a0)
-    return anchors[-1][1]
 
 
 def speed_factor(weighted_speed_cpm: float) -> float:
@@ -284,9 +249,6 @@ def summarize(
     speed_f = (
         round(speed_factor(weighted_speed_cpm), 4) if speed_plausible else 0.0
     )
-    # Retained for API compatibility and diagnostics; accuracy no longer
-    # multiplies the net-work score.
-    accuracy_f = round(accuracy_factor(accuracy), 4)
     raw_score = round(MAX_SCORE * speed_f, 1)
     return {
         "total_cells": total_cells,
@@ -299,14 +261,12 @@ def summarize(
         "raw_score": raw_score,
         "accuracy": accuracy,
         "overall_accuracy": overall_accuracy,
-        "accuracy_denominator": counted,
         "speed_cpm": speed_cpm,
         "total_chars": total_chars,
         "weighted_units": weighted_units,
         "weighted_speed_cpm": weighted_speed_cpm,
         "speed_factor": speed_f,
         "speed_plausible": speed_plausible,
-        "accuracy_factor": accuracy_f,
     }
 
 

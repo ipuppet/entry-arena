@@ -21,7 +21,6 @@ PARTICIPANT_SCORING_FIELDS = (
     "accuracy",
     "weighted_speed_cpm",
     "speed_factor",
-    "accuracy_factor",
     "duration_ms",
     "counted_cells",
     "completed_cells",
@@ -182,7 +181,6 @@ class CompetitionParticipant(db.Model):
     accuracy = db.Column(db.Float, nullable=True)
     weighted_speed_cpm = db.Column(db.Float, nullable=True)
     speed_factor = db.Column(db.Float, nullable=True)
-    accuracy_factor = db.Column(db.Float, nullable=True)
     duration_ms = db.Column(db.Integer, nullable=True)
     counted_cells = db.Column(db.Integer, nullable=True)
     completed_cells = db.Column(db.Integer, nullable=True)
@@ -214,7 +212,6 @@ class CompetitionParticipant(db.Model):
             "speed_plausible": scoring.is_speed_plausible(
                 self.weighted_speed_cpm, self.duration_ms
             ),
-            "accuracy_factor": self.accuracy_factor,
             "duration_ms": self.duration_ms,
             "counted_cells": self.counted_cells,
             "completed_cells": self.completed_cells,

@@ -61,7 +61,6 @@ class AnswerSession(db.Model):
     total_chars = db.Column(db.Integer, nullable=False, default=0)
     weighted_speed_cpm = db.Column(db.Float, nullable=False, default=0.0)
     speed_factor = db.Column(db.Float, nullable=False, default=0.0)
-    accuracy_factor = db.Column(db.Float, nullable=False, default=0.0)
     thresholds_met = db.Column(db.Boolean, nullable=False, default=True)
     duration_ms = db.Column(db.Integer, nullable=False, default=0)
     status = db.Column(db.String(16), nullable=False, default="in_progress")
@@ -170,7 +169,6 @@ class AnswerSession(db.Model):
             "speed_plausible": scoring.is_speed_plausible(
                 self.weighted_speed_cpm, self.duration_ms
             ),
-            "accuracy_factor": self.accuracy_factor,
             "thresholds_met": bool(self.thresholds_met),
             "min_speed_cpm": self.min_speed_cpm,
             "min_accuracy": self.min_accuracy,

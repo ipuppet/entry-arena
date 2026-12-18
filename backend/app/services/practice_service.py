@@ -728,7 +728,6 @@ def _finalize_session_locked(
         "total_chars",
         "weighted_speed_cpm",
         "speed_factor",
-        "accuracy_factor",
     ):
         setattr(session, key, summary[key])
     session.raw_score = summary["raw_score"]

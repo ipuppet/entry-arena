@@ -295,7 +295,6 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     assert result["accuracy"] == 1.0  # normal practice excludes unanswered rows
     assert result["weighted_speed_cpm"] == 46.0  # 张三 28 + 123 18
     assert result["speed_factor"] == 0.0559
-    assert result["accuracy_factor"] == 1.0
     assert result["raw_score"] == 5.6
     assert result["score"] == 5.6
 
@@ -315,7 +314,6 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     assert "earned_points" not in result["answers"][0]
     assert result["raw_score"] == 2.2
     assert result["score"] == 2.2
-    assert result["accuracy_factor"] == 0.0
     assert result["correct_cells"] == 1
     assert result["wrong_cells"] == 1
     assert result["accuracy"] == 0.5
@@ -445,7 +443,6 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["completion_rate"] == 0.5
     assert result["completed_cells"] == 2
     assert result["thresholds_met"] is True
-    assert result["accuracy_factor"] == 1.0
     assert result["speed_factor"] == 0.0559
     # The two correct cells produce 5.6 points regardless of the 0.5
     # completion rate; completion is a threshold gate, not a multiplier.
@@ -469,7 +466,6 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert "earned_points" not in result["answers"][0]
     assert result["raw_score"] == 2.2
     assert result["accuracy"] == 0.5
-    assert result["accuracy_factor"] == 0.0
     assert result["thresholds_met"] is False
     assert result["score"] == 0
     assert alice.post(f"/api/competitions/{comp_uuid}/finish").status_code == 200

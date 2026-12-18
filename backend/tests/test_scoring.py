@@ -124,6 +124,77 @@ def test_attempt_scope_keeps_blank_gaps_in_scope_and_excludes_trailing_cells():
     assert summary["score"] == 0.0
 
 
+def test_trailing_incomplete_correct_prefix_is_unscored_but_errors_are_wrong():
+    # "00" is a correct start toward "001" but was not finished: it is ignored
+    # just like an empty trailing cell.
+    partial = scoring.evaluate(1, ["张三", "001"], ["张三", "00"])
+    assert partial["fields_correct"] == [True, False]
+    assert partial["fields_in_scope"] == [True, False]
+    summary = scoring.summarize([partial], total_cells=2, duration_ms=60000)
+    assert summary["counted_cells"] == 1
+    assert summary["correct_cells"] == 1
+    assert summary["wrong_cells"] == 0
+    assert summary["completed_cells"] == 1
+    assert summary["completion_rate"] == 0.5
+    assert summary["accuracy"] == 1.0
+    assert summary["weighted_speed_cpm"] == 28.0
+    assert summary["raw_score"] == 3.4
+
+    # An unfinished entry containing an error is not a prefix, so it remains
+    # in scope and counts as wrong; whitespace similarly breaks correctness.
+    for value in ("0a", "0 ", "000"):
+        wrong = scoring.evaluate(1, ["张三", "001"], ["张三", value])
+        assert wrong["fields_correct"] == [True, False]
+        assert wrong["fields_in_scope"] == [True, True]
+        result = scoring.summarize([wrong], total_cells=2, duration_ms=60000)
+        assert result["counted_cells"] == 2
+        assert result["correct_cells"] == 1
+        assert result["wrong_cells"] == 1
+        assert result["completed_cells"] == 2
+        assert result["accuracy"] == 0.5
+
+    only_wrong_partial = scoring.summarize(
+        [scoring.evaluate(1, ["张三"], ["李"])], total_cells=1, duration_ms=60000
+    )
+    assert only_wrong_partial["counted_cells"] == 1
+    assert only_wrong_partial["wrong_cells"] == 1
+    assert only_wrong_partial["accuracy"] == 0.0
+    assert only_wrong_partial["raw_score"] == 0.0
+
+    # An incomplete prefix followed by later content is no longer trailing,
+    # so it stays in scope and is judged by strict equality (wrong).
+    followed = scoring.summarize(
+        [
+            scoring.evaluate(1, ["张三"], ["张"]),
+            scoring.evaluate(2, ["001"], ["001"]),
+        ],
+        total_cells=2,
+        duration_ms=60000,
+    )
+    assert followed["counted_cells"] == 2
+    assert followed["correct_cells"] == 1
+    assert followed["wrong_cells"] == 1
+    assert followed["accuracy"] == 0.5
+    assert followed["completion_rate"] == 1.0
+
+    # A trailing prefix in a later row is ignored while the earlier completed
+    # row remains counted.
+    multi_row = scoring.summarize(
+        [
+            scoring.evaluate(1, ["张三"], ["张三"]),
+            scoring.evaluate(2, ["李四"], ["李"]),
+        ],
+        total_cells=2,
+        duration_ms=60000,
+    )
+    assert multi_row["counted_cells"] == 1
+    assert multi_row["correct_cells"] == 1
+    assert multi_row["wrong_cells"] == 0
+    assert multi_row["completed_cells"] == 1
+    assert multi_row["completion_rate"] == 0.5
+    assert multi_row["accuracy"] == 1.0
+
+
 def test_more_correct_work_at_the_same_duration_always_scores_higher():
     one = scoring.summarize(
         [scoring.evaluate(1, ["张三"], ["张三"])], total_cells=2, duration_ms=60000

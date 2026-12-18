@@ -22,7 +22,9 @@ any makes the effective ``score`` 0 while ``raw_score`` keeps the ungated
 net-work score.  ``accuracy`` is the conditional accuracy within the
 in-scope range through the last non-whitespace input, and ``completion_rate``
 is filled non-whitespace cells ÷ total cells; both are diagnostics and
-threshold inputs.
+threshold inputs.  A trailing input that is only a non-empty proper prefix of
+its target is an unfinished correct entry and is ignored by both, while a
+trailing partial input with an error stays in scope and counts as wrong.
 """
 from __future__ import annotations
 
@@ -66,6 +68,23 @@ def count_chars(value) -> int:
 def _has_content(value) -> bool:
     """Whitespace-only input is treated as blank when finding the cutoff."""
     return bool(str(value or "").strip())
+
+
+def _is_incomplete_prefix(value, target) -> bool:
+    """Whether ``value`` is a non-empty proper prefix of ``target``.
+
+    Such a cell was being typed correctly but had not been finished when the
+    attempt ended, so it is treated as unfinished and ignored.  Any other
+    non-empty partial value (a wrong character, extra character, or whitespace)
+    is an ordinary wrong entry.
+    """
+    text = str(value or "")
+    expected = str(target or "")
+    return (
+        bool(_has_content(text))
+        and len(text) < len(expected)
+        and expected.startswith(text)
+    )
 
 
 def _char_weight_units(char: str) -> int:
@@ -118,7 +137,11 @@ def mark_fields_in_scope(results: list[dict]) -> list[dict]:
     """Apply the last-entered cutoff to per-row results.
 
     ``results`` are ordered by ``seq``.  Locate the final non-whitespace input
-    across all rows/cells.  Every cell up to and including it is in scope
+    across all rows/cells.  A trailing input that is a non-empty proper prefix
+    of its target is an unfinished correct entry and is ignored; an unfinished
+    input containing an error is not a prefix, so it stays in scope and counts
+    as wrong.  Every cell up to and
+    including the remaining final non-whitespace input is in scope
     (``fields_in_scope=True``); every cell after it is marked unfinished and
     excluded from the accuracy denominator by :func:`summarize`.  A blank
     before later entered content stays in scope and counts as wrong.
@@ -126,14 +149,23 @@ def mark_fields_in_scope(results: list[dict]) -> list[dict]:
     results in sequence order.
     """
     ordered = sorted(results, key=lambda item: item.get("seq", 0))
-    last_row = -1
-    last_field = -1
+    entered: list[tuple[int, int, bool]] = []
     for row_index, result in enumerate(ordered):
         inputs = result.get("input_values") or []
+        targets = result.get("_target_values") or result.get("target_values") or []
         for field_index, value in enumerate(inputs):
-            if _has_content(value):
-                last_row = row_index
-                last_field = field_index
+            if not _has_content(value):
+                continue
+            target = targets[field_index] if field_index < len(targets) else ""
+            entered.append(
+                (row_index, field_index, _is_incomplete_prefix(value, target))
+            )
+    # Only the trailing run of unfinished-correct cells is excluded.  An
+    # incomplete-correct cell followed by other content stays in scope and is
+    # judged by the usual strict equality as wrong.
+    while entered and entered[-1][2]:
+        entered.pop()
+    last_row, last_field = (entered[-1][0], entered[-1][1]) if entered else (-1, -1)
 
     for row_index, result in enumerate(ordered):
         fields = result.get("fields_correct") or []
@@ -155,7 +187,8 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
     ``fields_correct`` records each cell (strict string equality,
     keeping leading zeros and case); ``fields_in_scope`` marks the cells at
     or before the last non-whitespace input in the whole attempt (filled in
-    by :func:`mark_fields_in_scope`).  ``chars`` and ``weighted_units`` are
+    by :func:`mark_fields_in_scope`), excluding a trailing incomplete-correct
+    prefix.  ``chars`` and ``weighted_units`` are
     the productive work from **correct** cells only: they equal the target's
     non-whitespace character count and difficulty weight for a correct cell,
     and zero for a wrong/blank cell.  Wrong or overlong input therefore
@@ -185,6 +218,7 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         "chars": chars,
         "weighted_units": weighted_units,
         "input_values": input_values,
+        "_target_values": target_values,
     }
     mark_fields_in_scope([result])
     return result
@@ -200,10 +234,11 @@ def summarize(
     ``results`` should cover every session answer row (unsubmitted rows may
     use blank inputs) so the last-entered cutoff is computed over the whole
     attempt.  ``counted_cells`` counts in-scope cells (through the last
-    non-whitespace input); trailing unfinished cells are excluded from the
-    conditional accuracy denominator.  ``accuracy = correct_cells /
-    counted_cells`` and ``completion_rate = completed_cells / total_cells``
-    are diagnostics and competition threshold inputs.
+    non-whitespace input); trailing unfinished cells, including a trailing
+    incomplete-correct proper prefix, are excluded from the conditional
+    accuracy denominator and from ``completed_cells``.  ``accuracy =
+    correct_cells / counted_cells`` and ``completion_rate = completed_cells /
+    total_cells`` are diagnostics and competition threshold inputs.
 
     ``chars`` / ``weighted_units`` summed from :func:`evaluate` include only
     correct cells.  ``speed_cpm`` is plain correct non-whitespace characters
@@ -226,7 +261,12 @@ def summarize(
         correct += sum(
             1 for ok, included in zip(fields, scope) if ok and included
         )
-        completed_cells += sum(1 for value in inputs if _has_content(value))
+        completed_cells += sum(
+            1
+            for index, value in enumerate(inputs)
+            if _has_content(value)
+            and (index >= len(scope) or bool(scope[index]))
+        )
         total_chars += int(result.get("chars", 0))
         weighted_units += int(result.get("weighted_units", 0))
     # total_cells comes from the session (rows × columns) and is authoritative.

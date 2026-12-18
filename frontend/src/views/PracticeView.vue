@@ -326,13 +326,14 @@ async function completeSession({ confirmEarly = false } = {}) {
   const alreadyEnded = practice.completedElapsedMs !== null
   if (confirmEarly && !alreadyEnded && left > 0) {
     const confirmed = await confirmAction(
-      `还有 ${left} 题未作答。计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率；此前已填错的项和留空项会记为错误项。确定结束并提交吗？`,
+      `还有 ${left} 题未作答。计分项到最后一个非空输入所在的输入项为止，其后的未完成项不计入正确率；最后一个未输完但正确的输入项不计分，已输错或此前留空/填错的项会记为错误项。确定结束并提交吗？`,
       { title: '结束并提交', confirmText: '结束并提交' }
     )
     if (!confirmed) return
   }
   if (pendingRow) {
-    // Ending early: keep the partially typed row as an answered (likely wrong) row.
+    // Ending early: keep the partially typed row as an answered row. The
+    // server ignores a trailing correct-but-unfinished prefix.
     commitCurrent()
   }
   stopClock()

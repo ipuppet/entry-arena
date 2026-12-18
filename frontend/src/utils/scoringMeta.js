@@ -9,14 +9,3 @@ export const WEIGHT_GROUPS = [
   { label: '汉字等其他文字', units: 14 },
   { label: '其余字符', units: 7 },
 ]
-
-export const ACCURACY_ANCHORS = [
-  { accuracy: '≤50%', factor: '0' },
-  { accuracy: '60%', factor: '6%' },
-  { accuracy: '70%', factor: '22%' },
-  { accuracy: '80%', factor: '45%' },
-  { accuracy: '90%', factor: '70%' },
-  { accuracy: '95%', factor: '85%' },
-  { accuracy: '98%', factor: '95%' },
-  { accuracy: '100%', factor: '100%' },
-]

@@ -45,7 +45,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>开始练习</h1>
-        <p>{{ auth.user?.nickname }}，选择一个题库并勾选要练习的列，开始今天的录入训练；也可以参加一场比赛检验速度与正确率。</p>
+        <p>{{ auth.user?.nickname }}，选择一个题库并勾选要练习的列，开始今天的录入训练；也可以参加一场比赛检验速度、正确率与完成度。</p>
       </div>
       <div class="actions">
         <RouterLink class="btn" to="/competitions">进入比赛</RouterLink>

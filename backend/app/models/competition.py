@@ -210,6 +210,11 @@ class CompetitionParticipant(db.Model):
             "raw_score": self.raw_score,
             "speed_cpm": self.speed_cpm,
             "accuracy": self.accuracy,
+            "overall_accuracy": (
+                round(self.correct_cells / self.total_cells, 4)
+                if self.total_cells and self.correct_cells is not None
+                else None
+            ),
             "weighted_speed_cpm": self.weighted_speed_cpm,
             "speed_factor": self.speed_factor,
             "speed_plausible": scoring.is_speed_plausible(

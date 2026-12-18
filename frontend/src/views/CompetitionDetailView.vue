@@ -598,7 +598,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="threshold-note notice-warn">
-        比赛与练习使用同一套综合评分（满分 100 分）。低于最低录入速度（未加权的字符/分钟）、最低正确率或最低完成度任一阈值，本次比赛最终得分记为 <strong>0 分</strong>，原始分保留供查看。完成度按已填写非空白内容的格数 ÷ 比赛总格数计算。
+        练习与比赛使用同一套净正确工作量评分：只有正确格计入难度加权工作量，错误、空白和未完成的格贡献 0；得分 = 100 × (1 − e<sup>−净加权速度 / 800</sup>)（满分 100 分）。低于最低净正确录入速度（正确输入的非空白字符/分钟）、最低正确率或最低完成度任一阈值，本次比赛最终得分记为 <strong>0 分</strong>，原始分保留供查看。完成度按已填写非空白内容的格数 ÷ 比赛总格数计算，是资格阈值，不再另乘得分。
         <RouterLink to="/scoring">计分说明 →</RouterLink>
       </div>
 
@@ -659,19 +659,19 @@ onBeforeUnmount(() => {
                   </td>
                   <td
                     class="num text-right"
-                    :title="`100 × ${formatFactor(p.speed_factor)} × ${formatFactor(p.accuracy_factor)}`"
+                    :title="`100 × ${formatFactor(p.speed_factor)}（速度系数）`"
                   >
                     {{ formatScore(p.raw_score) }}
                   </td>
                   <td class="num text-right">
                     {{ p.speed_cpm }}
                     <div class="muted small">
-                      加权速度 {{ formatScore(p.weighted_speed_cpm) }} · 系数 {{ formatFactor(p.speed_factor) }}
+                      净加权速度 {{ formatScore(p.weighted_speed_cpm) }} · 系数 {{ formatFactor(p.speed_factor) }}
                     </div>
                   </td>
                   <td class="num text-right">
                     {{ formatAccuracy(p.accuracy) }}
-                    <div class="muted small">准确系数 {{ formatFactor(p.accuracy_factor) }}</div>
+                    <div class="muted small">全题正确率 {{ formatAccuracy(p.overall_accuracy ?? 0) }}</div>
                   </td>
                   <td class="num text-right">
                     <template v-if="p.completion_rate != null">

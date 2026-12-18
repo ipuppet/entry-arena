@@ -520,14 +520,14 @@ watch(
         </div>
         <div v-if="result.competition && !result.thresholds_met" class="threshold-banner threshold-fail">
           <strong>未达到比赛阈值，本次得分记为 0 分。</strong>
-          最低录入速度 {{ result.min_speed_cpm }} 字符/分钟（本次 {{ result.speed_cpm }}），
+          最低净正确录入速度 {{ result.min_speed_cpm }} 字符/分钟（本次 {{ result.speed_cpm }}），
           最低正确率 {{ formatAccuracy(result.min_accuracy) }}（本次 {{ formatAccuracy(result.accuracy) }}），
           最低完成度 {{ formatAccuracy(result.min_completion_rate) }}（本次 {{ formatAccuracy(result.completion_rate) }}）；
           原始得分 {{ formatScore(result.raw_score) }} 分。
         </div>
         <div v-else-if="result.competition" class="threshold-banner threshold-pass">
           <strong>已达到比赛阈值。</strong>
-          最低录入速度 {{ result.min_speed_cpm }} 字符/分钟，最低正确率 {{ formatAccuracy(result.min_accuracy) }}，
+          最低净正确录入速度 {{ result.min_speed_cpm }} 字符/分钟，最低正确率 {{ formatAccuracy(result.min_accuracy) }}，
           最低完成度 {{ formatAccuracy(result.min_completion_rate) }}。
         </div>
 
@@ -656,10 +656,10 @@ watch(
       </div>
 
       <div v-if="session.competition" class="threshold-bar card notice-warn">
-        <span>最低录入速度 <strong>{{ session.min_speed_cpm }}</strong> 字符/分钟</span>
+        <span>最低净正确录入速度 <strong>{{ session.min_speed_cpm }}</strong> 字符/分钟</span>
         <span>最低正确率 <strong>{{ formatAccuracy(session.min_accuracy) }}</strong></span>
         <span>最低完成度 <strong>{{ formatAccuracy(session.min_completion_rate) }}</strong></span>
-        <span class="muted small">得分按速度与正确率综合评定（满分 100 分）；完成度按已填写非空白内容的格数 ÷ 比赛总格数计算，低于任一阈值本次比赛得分记为 0 分</span>
+        <span class="muted small">得分按正确格的难度加权净工作量计算，错误、空白与未完成不计分；完成度按已填写非空白内容的格数 ÷ 比赛总格数计算，低于任一阈值本次比赛得分记为 0 分</span>
       </div>
 
       <div class="card practice-table-card">
@@ -772,7 +772,7 @@ watch(
           <kbd>{{ col.header }}</kbd><template v-if="index < columns.length - 1"> → </template>
         </template>
          ：按 <kbd>Enter</kbd> 依次跳到下一列，在最后一列按 <kbd>Enter</kbd> 提交本行并进入下一行。
-        得分按速度与正确率综合评定（满分 100 分），详见 <RouterLink to="/scoring">计分说明</RouterLink>。每个输入项只判定对错；开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
+        练习与比赛均按正确格的难度加权净工作量评分（满分 100 分），详见 <RouterLink to="/scoring">计分说明</RouterLink>。错误、空白和未完成的格不计入净工作量；每个输入项只判定对错，开启错误提示时错误项标红并保留输入值。中途刷新或退出后可从首页继续，已完成的题目会自动恢复。
         <template v-if="revisionAvailable">
           当前允许退回修改：点击已完成题目的任一输入项即可重新编辑该行并定位到该项，编辑中点击题号可取消；按 <kbd>Enter</kbd> 保存后按新输入重新计分。
         </template>

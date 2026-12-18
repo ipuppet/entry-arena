@@ -1,38 +1,31 @@
-"""Composite speed × accuracy scoring shared by practice and competition.
+"""Net correct-work scoring shared by practice and competition.
 
-Kept free of Flask/SQLAlchemy so HTTP routes, CLI and tests all exercise the
-exact same judgement, speed and score calculation.
+The score measures productive, correct data-entry work per minute rather than
+multiplying several independent ratio factors:
 
-Score model (variant A)::
+* Only **fully correct cells** contribute.  A correct cell contributes its
+  target's difficulty-weighted units; a wrong, blank, or unfinished cell
+  contributes zero.  Errors and missing work therefore lower the score
+  naturally, without double-penalising accuracy and completion separately.
+* ``net_weighted_speed_cpm`` is the weighted units of correct cells per
+  minute.  ``net_speed_cpm`` (stored as ``speed_cpm``) is the plain
+  non-whitespace character rate of correct cells per minute.
+* ``score = 100 × (1 − e^(−net_weighted_speed_cpm / 800))``.  The result is
+  bounded in ``[0, 100]`` and rewards both faster and more complete correct
+  work: doing more correct cells at the same duration always increases the
+  score, while extra wrong typing consumes time and cannot earn units.
+* Speeds above :data:`MAX_WEIGHTED_SPEED_CPM` are not physically plausible
+  human typing and get a zero speed factor (for example an API client
+  submitting an entire correct answer set in a few milliseconds).
 
-    score = 100 × S × F(accuracy)
-
-* ``accuracy`` is cell-based and uses one rule everywhere: in-scope cells
-  run through the last non-whitespace input, while trailing unfinished cells
-  are excluded from the accuracy denominator.
-* ``F`` is a piecewise-linear *accuracy factor* (:data:`ACCURACY_FACTOR_ANCHORS`).
-  It stays close to 1 for near-perfect attempts, falls sharply below that and
-  reaches 0 at 50% accuracy.
-* ``S`` is a saturating *speed factor*: ``1 − exp(−weighted_speed / SPEED_SCALE)``.
-  ``weighted_speed`` is the number of difficulty-weighted characters typed per
-  minute.  It reuses the character difficulty weights (digit/punctuation 6,
-  lowercase 7, uppercase/symbol 9, CJK/other letters 14, remaining 7) so
-  numeric and CJK content are measured on one scale.  Each cell counts at most
-  the target's weight units position by position, so neither overlong garbage
-  nor replacing digits with fewer high-weight characters can inflate speed.
-  A speed above :data:`MAX_WEIGHTED_SPEED_CPM` is not physically plausible
-  human typing (for example an API client submitting in a few milliseconds),
-  so its speed factor is zero rather than awarding a near-perfect score.
-* There is deliberately **no per-cell or per-row score** any more.  The weight
-  units only feed the speed factor; the whole attempt gets one composite score
-  in ``[0, 100]`` and can never be negative.
-
-Competition thresholds (``min_speed_cpm`` / ``min_accuracy`` /
-``min_completion_rate``) remain as an additional hard gate in
-:func:`apply_thresholds`: missing any makes the effective ``score`` 0 while
-``raw_score`` keeps the ungated composite score.
+``min_speed_cpm`` / ``min_accuracy`` / ``min_completion_rate`` remain
+additional hard gates for competitions in :func:`apply_thresholds`: missing
+any makes the effective ``score`` 0 while ``raw_score`` keeps the ungated
+net-work score.  ``accuracy`` is the conditional accuracy within the
+in-scope range through the last non-whitespace input, and ``completion_rate``
+is filled non-whitespace cells ÷ total cells; both are diagnostics and
+threshold inputs, not separate score multipliers.
 """
-
 from __future__ import annotations
 
 import math
@@ -64,9 +57,9 @@ SPEED_SCALE_UNITS = 800.0
 # finish score zero instead of 100.
 MAX_WEIGHTED_SPEED_CPM = 6000.0
 
-# Piecewise-linear accuracy-factor anchors (accuracy → factor), sorted by
-# accuracy.  Accuracy below 0.5 scores 0; 0.9 keeps 70%; only near-perfect
-# attempts keep (almost) the full speed factor.
+# Legacy piecewise-linear accuracy-factor anchors (accuracy → factor), kept
+# for compatibility with stored diagnostics.  New scores never multiply by
+# this factor: accuracy already affects net correct-work units.
 ACCURACY_FACTOR_ANCHORS = (
     (0.00, 0.00),
     (0.50, 0.00),
@@ -118,11 +111,12 @@ def weight_units(value) -> int:
 
 
 def accuracy_factor(accuracy: float) -> float:
-    """Piecewise-linear accuracy factor in ``[0, 1]``.
+    """Legacy diagnostic accuracy factor in ``[0, 1]``.
 
     ``accuracy`` is clamped to ``[0, 1]``.  The function interpolates between
     :data:`ACCURACY_FACTOR_ANCHORS`, so it is continuous and monotonically
-    non-decreasing; accuracy at or below 0.5 yields 0.
+    non-decreasing; accuracy at or below 0.5 yields 0.  It is not part of the
+    current score formula; new scoring uses only net correct-work speed.
     """
     a = max(0.0, min(1.0, float(accuracy or 0.0)))
     anchors = ACCURACY_FACTOR_ANCHORS
@@ -196,15 +190,14 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
     """Judge one question row's cells independently.
 
     There is deliberately no row-level correct/wrong result and no per-cell
-    score any more.  ``fields_correct`` records each cell (strict string
-    equality, keeping leading zeros and case); ``fields_in_scope`` marks the
-    cells at or before the last non-whitespace input in the whole attempt
-    (filled in by :func:`mark_fields_in_scope`).  ``chars`` counts typed
-    non-whitespace characters and ``weighted_units`` their difficulty weight.
-    Both are capped at the target's corresponding size.  Weight is capped
-    position by position, not just as a whole-cell total, so typing fewer
-    high-weight wrong characters cannot earn the full weight of a longer
-    low-weight target.
+    score.  ``fields_correct`` records each cell (strict string equality,
+    keeping leading zeros and case); ``fields_in_scope`` marks the cells at
+    or before the last non-whitespace input in the whole attempt (filled in
+    by :func:`mark_fields_in_scope`).  ``chars`` and ``weighted_units`` are
+    the productive work from **correct** cells only: they equal the target's
+    non-whitespace character count and difficulty weight for a correct cell,
+    and zero for a wrong/blank cell.  Wrong or overlong input therefore
+    cannot inflate the score.
     """
     target_values = [str(value or "") for value in (targets or [])]
     input_values = [str(value or "") for value in (inputs or [])]
@@ -213,19 +206,15 @@ def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = Non
         for index, target in enumerate(target_values)
     ]
     chars = sum(
-        min(count_chars(value), count_chars(target))
-        for value, target in zip(input_values, target_values)
+        count_chars(target)
+        for target, correct in zip(target_values, fields_correct)
+        if correct
     )
-    weighted_units = 0
-    for value, target in zip(input_values, target_values):
-        # Compare glyphs at the same position.  A whole-cell min(input_weight,
-        # target_weight) would let "字字" (28 units) fill a 24-unit "0000"
-        # cell in only two keystrokes.  Position-wise capping limits a CJK
-        # glyph sitting in a digit position to that digit's 6 units.
-        weighted_units += sum(
-            min(_char_weight_units(typed), _char_weight_units(goal))
-            for typed, goal in zip(str(value), str(target))
-        )
+    weighted_units = sum(
+        weight_units(target)
+        for target, correct in zip(target_values, fields_correct)
+        if correct
+    )
     result = {
         "seq": seq,
         "fields_correct": fields_correct,
@@ -244,19 +233,21 @@ def summarize(
     total_cells: int,
     duration_ms: int = 0,
 ) -> dict:
-    """Aggregate row results into the whole-attempt composite score.
+    """Aggregate row results into the whole-attempt net-work score.
 
     ``results`` should cover every session answer row (unsubmitted rows may
     use blank inputs) so the last-entered cutoff is computed over the whole
     attempt.  ``counted_cells`` counts in-scope cells (through the last
     non-whitespace input); trailing unfinished cells are excluded from the
-    accuracy denominator.  The same rule applies to practice and competition,
-    timed or untimed.
-    ``accuracy = correct_cells / counted_cells``.
-    ``speed_cpm`` is plain non-whitespace characters per minute;
-    ``weighted_speed_cpm`` is the difficulty-weighted variant used by the
-    speed factor.  Durations are server-derived; a zero duration yields a
-    zero speed factor and score 0.  Speeds above
+    conditional accuracy denominator.  ``accuracy = correct_cells /
+    counted_cells`` and ``completion_rate = completed_cells / total_cells``
+    are diagnostics and competition threshold inputs.
+
+    ``chars`` / ``weighted_units`` summed from :func:`evaluate` include only
+    correct cells.  ``speed_cpm`` is plain correct non-whitespace characters
+    per minute; ``weighted_speed_cpm`` is the difficulty-weighted correct-work
+    rate used by the speed factor.  Durations are server-derived; a zero
+    duration yields a zero speed factor and score 0.  Speeds above
     :data:`MAX_WEIGHTED_SPEED_CPM` are marked implausible and also score 0.
     """
     ordered = mark_fields_in_scope([dict(result) for result in results])
@@ -277,7 +268,6 @@ def summarize(
         total_chars += int(result.get("chars", 0))
         weighted_units += int(result.get("weighted_units", 0))
     # total_cells comes from the session (rows × columns) and is authoritative.
-    # The last-input cutoff applies uniformly to every attempt.
     total_cells = int(total_cells or 0)
     counted = min(total_cells, in_scope_cells) if total_cells else in_scope_cells
     completed_cells = min(completed_cells, total_cells) if total_cells else 0
@@ -285,6 +275,7 @@ def summarize(
     correct = min(correct, counted)
     wrong = counted - correct
     accuracy = round(correct / counted, 4) if counted else 0.0
+    overall_accuracy = round(correct / total_cells, 4) if total_cells else 0.0
     speed_cpm = int(round(total_chars * 60000 / duration_ms)) if duration_ms > 0 else 0
     weighted_speed_cpm = (
         round(weighted_units * 60000 / duration_ms, 1) if duration_ms > 0 else 0.0
@@ -293,8 +284,10 @@ def summarize(
     speed_f = (
         round(speed_factor(weighted_speed_cpm), 4) if speed_plausible else 0.0
     )
+    # Retained for API compatibility and diagnostics; accuracy no longer
+    # multiplies the net-work score.
     accuracy_f = round(accuracy_factor(accuracy), 4)
-    raw_score = round(MAX_SCORE * speed_f * accuracy_f, 1)
+    raw_score = round(MAX_SCORE * speed_f, 1)
     return {
         "total_cells": total_cells,
         "counted_cells": counted,
@@ -305,6 +298,7 @@ def summarize(
         "score": raw_score,
         "raw_score": raw_score,
         "accuracy": accuracy,
+        "overall_accuracy": overall_accuracy,
         "accuracy_denominator": counted,
         "speed_cpm": speed_cpm,
         "total_chars": total_chars,
@@ -321,9 +315,11 @@ def apply_thresholds(
 ) -> dict:
     """Competition gate: below any threshold the effective score is 0.
 
-    ``raw_score`` is the ungated composite score (already in [0, 100]) and is
+    ``raw_score`` is the ungated net-work score (already in [0, 100]) and is
     preserved so results can still explain what the formula produced before
-    the gate.  Missing thresholds are treated as 0 (always met).
+    the gate.  Missing thresholds are treated as 0 (always met).  Speed is the
+    net correct-character rate, accuracy is conditional on in-scope cells,
+    and completion is filled cells ÷ total cells.
     """
     speed = int(summary.get("speed_cpm") or 0)
     accuracy = float(summary.get("accuracy") or 0.0)

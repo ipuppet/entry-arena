@@ -36,7 +36,7 @@ class AnswerSession(db.Model):
     # Snapshot of the selected column definitions for this attempt.
     columns = db.Column(db.JSON, nullable=False, default=list)
     # Set when this session is a competition attempt.  `raw_score` keeps the
-    # ungated composite score (0–100); `score` is 0 when a competition
+    # ungated net-correct-work score (0–100); `score` is 0 when a competition
     # threshold is missed.
     competition_id = db.Column(
         db.Integer,
@@ -139,6 +139,13 @@ class AnswerSession(db.Model):
             "score": self.score,
             "raw_score": self.raw_score,
             "accuracy": self.accuracy,
+            # Whole-attempt accuracy (not the in-scope threshold metric) for
+            # explaining how much of the full task was completed correctly.
+            "overall_accuracy": (
+                round(self.correct_cells / self.total_cells, 4)
+                if self.total_cells
+                else 0.0
+            ),
             "completion_rate": self.completion_rate,
             "speed_cpm": self.speed_cpm,
             "total_chars": self.total_chars,

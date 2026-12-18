@@ -299,8 +299,8 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     assert result["raw_score"] == 5.6
     assert result["score"] == 5.6
 
-    # Overlong input is accepted, scores zero for that cell, and cannot
-    # inflate the speed metric beyond the target length.
+    # Overlong wrong input is accepted but contributes no productive work;
+    # the correct "123" cell still earns its normal net-work score.
     session = alice.post("/api/practice/sessions", json={"bank_uuid": bank["uuid"]}).get_json()
     _age_session(app, session["session"]["uuid"], 60000)
     bad = finish_practice(
@@ -313,16 +313,15 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     assert result["answers"][0]["input_values"] == ["张" * 30, "123"]
     assert result["answers"][0]["fields_correct"] == [False, True]
     assert "earned_points" not in result["answers"][0]
-    # 50% accuracy earns no composite score, regardless of speed.
-    assert result["raw_score"] == 0.0
-    assert result["score"] == 0.0
+    assert result["raw_score"] == 2.2
+    assert result["score"] == 2.2
     assert result["accuracy_factor"] == 0.0
     assert result["correct_cells"] == 1
     assert result["wrong_cells"] == 1
     assert result["accuracy"] == 0.5
-    assert result["total_chars"] == 5
-    assert result["speed_cpm"] == 5
-    assert result["weighted_speed_cpm"] == 46.0
+    assert result["total_chars"] == 3
+    assert result["speed_cpm"] == 3
+    assert result["weighted_speed_cpm"] == 18.0
 
 
 def test_server_receipt_timing_is_authoritative(app, make_user):
@@ -448,6 +447,9 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["thresholds_met"] is True
     assert result["accuracy_factor"] == 1.0
     assert result["speed_factor"] == 0.0559
+    # The two correct cells produce 5.6 points regardless of the 0.5
+    # completion rate; completion is a threshold gate, not a multiplier.
+    # The completion threshold is 0, so this attempt passes the gate.
     assert result["score"] == 5.6
     assert result["raw_score"] == 5.6
     assert result["duration_ms"] >= 59000
@@ -465,7 +467,7 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     result = bad.get_json()["session"]
     assert result["answers"][0]["fields_correct"] == [False, True]
     assert "earned_points" not in result["answers"][0]
-    assert result["raw_score"] == 0.0
+    assert result["raw_score"] == 2.2
     assert result["accuracy"] == 0.5
     assert result["accuracy_factor"] == 0.0
     assert result["thresholds_met"] is False

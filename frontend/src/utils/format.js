@@ -33,7 +33,7 @@ export function formatScore(value) {
   return String(Math.round(n * 10) / 10)
 }
 
-/** Format a 0–1 factor (speed_factor / accuracy_factor) as a percentage. */
+/** Format a 0–1 score factor (for example speed_factor) as a percentage. */
 export function formatFactor(value) {
   const n = Number(value || 0)
   if (!Number.isFinite(n)) return '0.0%'

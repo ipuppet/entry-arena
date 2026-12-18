@@ -200,24 +200,24 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
     )
     assert response.status_code == 200
     session = response.get_json()["session"]
-    # Scoring is the whole-attempt composite score = 100 × speed_factor ×
-    # accuracy_factor.  Correctness is still judged per cell: row 1 contributes
-    # 2 correct cells, row 2 contributes 1 correct and 1 wrong cell (3/4).
-    # Typed weight units (speed only): 张三=28, 1250.50=42, 李四=28, 1.00=24.
+    # Scoring is the whole-attempt net correct-work score.  Correctness is
+    # judged per cell: row 1 contributes 2 correct cells, row 2 contributes 1
+    # correct and 1 wrong cell (3/4). Only correct cells earn weight units:
+    # 张三=28, 1250.50=42, 李四=28; the wrong "1.00" contributes 0.
     assert session["correct_cells"] == 3
     assert session["wrong_cells"] == 1
     assert session["counted_cells"] == 4
     assert session["total_cells"] == 4
-    assert session["score"] == 4.7
-    assert session["raw_score"] == 4.7
+    assert session["score"] == 11.5
+    assert session["raw_score"] == 11.5
     assert session["accuracy"] == 0.75
     assert session["accuracy_factor"] == 0.335
-    assert session["total_chars"] == 15
-    assert session["speed_cpm"] == 15
+    assert session["total_chars"] == 11
+    assert session["speed_cpm"] == 11
     # The measured duration includes a few milliseconds of test-client
     # overhead around the nominal 60s aging, so allow rounding noise only.
-    assert session["weighted_speed_cpm"] == pytest.approx(122.0, rel=0.01)
-    assert session["speed_factor"] == pytest.approx(0.1414, rel=0.01)
+    assert session["weighted_speed_cpm"] == pytest.approx(98.0, rel=0.01)
+    assert session["speed_factor"] == pytest.approx(0.1153, rel=0.01)
     assert [answer["fields_correct"] for answer in session["answers"]] == [
         [True, True],
         [True, False],
@@ -297,7 +297,7 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     assert bob_result["speed_cpm"] == 15
     assert bob_result["thresholds_met"] is True
     assert bob_result["correct_cells"] == 4
-    # Typed weight units: "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
+    # Correct weight units: "张三"=28, "1250.50"=42, "李四"=28, "0.99"=24.
     assert bob_result["weighted_speed_cpm"] == pytest.approx(122.0, rel=0.01)
     assert bob_result["speed_factor"] == pytest.approx(0.1414, rel=0.01)
     assert bob_result["accuracy_factor"] == 1.0
@@ -316,13 +316,14 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     )
     alice_result = response.get_json()["session"]
     # Row 1 is fully correct (2 cells); row 2 has 1 correct and 1 wrong cell.
-    # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四").
+    # Correct cells are worth 28 ("张三"), 42 ("1250.50") and 28 ("李四");
+    # the wrong "1.00" cell contributes no characters or weight units.
     assert alice_result["correct_cells"] == 3
     assert alice_result["wrong_cells"] == 1
-    assert alice_result["weighted_speed_cpm"] == pytest.approx(122.0, rel=0.01)
-    assert alice_result["speed_factor"] == pytest.approx(0.1414, rel=0.01)
+    assert alice_result["weighted_speed_cpm"] == pytest.approx(98.0, rel=0.01)
+    assert alice_result["speed_factor"] == pytest.approx(0.1153, rel=0.01)
     assert alice_result["accuracy_factor"] == 0.335
-    assert alice_result["raw_score"] == 4.7
+    assert alice_result["raw_score"] == 11.5
     assert alice_result["accuracy"] == 0.75
     assert alice_result["thresholds_met"] is False
     assert alice_result["score"] == 0
@@ -331,7 +332,7 @@ def test_competition_columns_thresholds_and_leaderboard(app, make_user):
     ranked = [row for row in detail["leaderboard"] if row["status"] == "finished"]
     assert [row["user"]["username"] for row in ranked] == ["bob", "alice"]
     assert [row["score"] for row in ranked] == [14.1, 0]
-    assert [row["raw_score"] for row in ranked] == [14.1, 4.7]
+    assert [row["raw_score"] for row in ranked] == [14.1, 11.5]
     assert [row["rank"] for row in ranked] == [1, 2]
     assert bob.post(f"/api/competitions/{comp_uuid}/sessions").status_code == 409
 
@@ -421,6 +422,7 @@ def test_competition_min_completion_rate_default_gate_and_update(app, make_user)
     assert result["accuracy"] == 1.0
     assert result["thresholds_met"] is False
     assert result["score"] == 0
+    assert result["raw_score"] == round(100 * result["speed_factor"], 1)
     assert result["raw_score"] > 0
 
     detail = bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
@@ -445,6 +447,9 @@ def test_competition_min_completion_rate_default_gate_and_update(app, make_user)
     assert practice_result["completion_rate"] == 0.5
     assert practice_result["thresholds_met"] is True
     assert practice_result["score"] == practice_result["raw_score"]
+    assert practice_result["raw_score"] == round(
+        100 * practice_result["speed_factor"], 1
+    )
 
 
 def test_practice_resume_recent_and_cancel(app, make_user):
@@ -533,21 +538,20 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert answer["input_values"] == inputs
     assert answer["target_values"] == ["张三", "11010119900307651X", "000123", "1250.50"]
     assert answer["fields_correct"] == [False, False, False, True]
-    # Wrong cells cost accuracy, not points: 1/4 correct → accuracy_factor 0.
+    # Only the correct "1250.50" cell contributes work; wrong overlong values
+    # add neither characters nor weight units.
     assert "earned_points" not in answer
-    assert result["raw_score"] == 0.0
-    assert result["score"] == 0.0
+    assert result["raw_score"] == 5.1
+    assert result["score"] == 5.1
     assert result["correct_cells"] == 1
     # Normal practice excludes the untouched trailing second row.
     assert result["wrong_cells"] == 3
     assert result["counted_cells"] == 4
     assert result["accuracy"] == 0.25
     assert result["accuracy_factor"] == 0.0
-    # Overlong input is counted for speed only up to the target's non-whitespace
-    # length (and weight units), so garbage cannot inflate speed.
-    assert result["total_chars"] == 2 + 18 + 6 + 7
-    assert result["speed_cpm"] == 33
-    assert result["weighted_speed_cpm"] == pytest.approx(198.0, rel=0.01)
+    assert result["total_chars"] == 7
+    assert result["speed_cpm"] == 7
+    assert result["weighted_speed_cpm"] == pytest.approx(42.0, rel=0.01)
     # The SQL-looking input was stored as data and did not touch any table.
     with app.app_context():
         assert db.session.query(User).count() == 2
@@ -573,8 +577,8 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert "earned_points" not in result["answers"][0]
     assert result["raw_score"] == 0.0
     assert result["score"] == 0.0
-    assert result["total_chars"] == 7
-    assert result["weighted_speed_cpm"] == 42.0
+    assert result["total_chars"] == 0
+    assert result["weighted_speed_cpm"] == 0.0
     assert result["accuracy_factor"] == 0.0
 
 
@@ -611,7 +615,7 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert "is_correct" not in result["answers"][0]
 
     # A blank before later entered content is in scope and wrong; the other
-    # three cells are correct (3/4 = 0.75 accuracy).  Typed weight units:
+    # three cells are correct (3/4 = 0.75 accuracy).  Correct weight units:
     # 0 + 111 ("11010119900307651X") + 36 ("000123") + 42 ("1250.50") = 189.
     started = alice.post(
         "/api/practice/sessions",
@@ -633,7 +637,7 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert result["weighted_speed_cpm"] == pytest.approx(189.0, rel=0.01)
     assert result["speed_factor"] == pytest.approx(0.2104, rel=0.01)
     assert result["accuracy_factor"] == 0.335
-    assert result["raw_score"] == 7.0
+    assert result["raw_score"] == 21.0
     assert result["correct_cells"] == 3
     assert result["wrong_cells"] == 1
     assert result["counted_cells"] == 4

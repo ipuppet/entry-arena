@@ -13,6 +13,12 @@ const unfinishedCount = computed(() => {
   const answered = Number(props.result.counted_cells || 0)
   return Math.max(0, total - answered)
 })
+
+const overallAccuracy = computed(() => {
+  if (props.result.overall_accuracy != null) return props.result.overall_accuracy
+  const total = Number(props.result.total_cells || 0)
+  return total ? Number(props.result.correct_cells || 0) / total : 0
+})
 </script>
 
 <template>
@@ -24,12 +30,12 @@ const unfinishedCount = computed(() => {
     <div class="stat-card">
       <div class="label">正确率</div>
       <div class="value">{{ formatAccuracy(result.accuracy) }}</div>
-      <div class="sub">准确系数 {{ formatFactor(result.accuracy_factor) }}</div>
+      <div class="sub">全题正确率 {{ formatAccuracy(overallAccuracy) }}</div>
     </div>
     <div class="stat-card">
-      <div class="label">录入速度</div>
+      <div class="label">净正确录入速度</div>
       <div class="value">{{ result.speed_cpm }} <small>字符/分</small></div>
-      <div class="sub">加权速度 {{ formatScore(result.weighted_speed_cpm) }} 加权单位/分</div>
+      <div class="sub">净加权速度 {{ formatScore(result.weighted_speed_cpm) }} 加权单位/分</div>
       <div class="sub">速度系数 {{ formatFactor(result.speed_factor) }}</div>
       <div
         v-if="result.speed_plausible === false && result.duration_ms > 0"
@@ -48,6 +54,7 @@ const unfinishedCount = computed(() => {
       <div class="value">
         {{ result.correct_cells }} / {{ result.wrong_cells }} / {{ unfinishedCount }}
       </div>
+      <div class="sub">完成度 {{ formatAccuracy(result.completion_rate) }}</div>
     </div>
   </div>
 </template>

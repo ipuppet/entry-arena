@@ -311,7 +311,6 @@ def test_session_quotas_stale_cleanup_and_completion_duration(app, make_user):
     result = bad.get_json()["session"]
     assert result["answers"][0]["input_values"] == ["张" * 30, "123"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert "earned_points" not in result["answers"][0]
     assert result["raw_score"] == 2.2
     assert result["score"] == 2.2
     assert result["correct_cells"] == 1
@@ -444,9 +443,8 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["completed_cells"] == 2
     assert result["thresholds_met"] is True
     assert result["speed_factor"] == 0.0559
-    # The two correct cells produce 5.6 points regardless of the 0.5
-    # completion rate; completion is a threshold gate, not a multiplier.
-    # The completion threshold is 0, so this attempt passes the gate.
+    # The two correct cells produce 5.6 points; the completion threshold is
+    # 0, so this attempt passes the gate.
     assert result["score"] == 5.6
     assert result["raw_score"] == 5.6
     assert result["duration_ms"] >= 59000
@@ -463,7 +461,6 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert bad.status_code == 200, bad.get_json()
     result = bad.get_json()["session"]
     assert result["answers"][0]["fields_correct"] == [False, True]
-    assert "earned_points" not in result["answers"][0]
     assert result["raw_score"] == 2.2
     assert result["accuracy"] == 0.5
     assert result["thresholds_met"] is False

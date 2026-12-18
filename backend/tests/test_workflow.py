@@ -221,15 +221,10 @@ def test_practice_columns_scoring_and_history_snapshot(app, make_user):
         [True, True],
         [True, False],
     ]
-    assert all(
-        "field_points" not in answer and "earned_points" not in answer
-        for answer in session["answers"]
-    )
     assert [answer["fields_in_scope"] for answer in session["answers"]] == [
         [True, True],
         [True, True],
     ]
-    assert "is_correct" not in session["answers"][0]
 
     assert alice.delete(f"/api/banks/{bank['uuid']}").status_code == 200
     detail = bob.get(f"/api/practice/sessions/{session_uuid}").get_json()["session"]
@@ -537,7 +532,6 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     assert answer["fields_correct"] == [False, False, False, True]
     # Only the correct "1250.50" cell contributes work; wrong overlong values
     # add neither characters nor weight units.
-    assert "earned_points" not in answer
     assert result["raw_score"] == 5.1
     assert result["score"] == 5.1
     assert result["correct_cells"] == 1
@@ -570,14 +564,13 @@ def test_arbitrary_and_overlong_input_is_accepted_but_scores_zero(app, make_user
     result = response.get_json()["session"]
     assert result["answers"][0]["input_values"] == [too_long]
     assert result["answers"][0]["fields_correct"] == [False]
-    assert "earned_points" not in result["answers"][0]
     assert result["raw_score"] == 0.0
     assert result["score"] == 0.0
     assert result["total_chars"] == 0
     assert result["weighted_speed_cpm"] == 0.0
 
 
-def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
+def test_net_work_scoring_blank_gap_and_trailing_unfinished_cells(app, make_user):
     alice, _, bank = _approved_bank(app, make_user)
     keys = _keys(bank)
 
@@ -604,10 +597,8 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert result["accuracy"] == 0.0
     assert result["answers"][0]["fields_correct"] == [False, False]
     assert result["answers"][0]["fields_in_scope"] == [True, False]
-    assert "earned_points" not in result["answers"][0]
     # The unattempted second row is entirely outside the scoring scope.
     assert result["answers"][1]["fields_in_scope"] == [False, False]
-    assert "is_correct" not in result["answers"][0]
 
     # A blank before later entered content is in scope and wrong; the other
     # three cells are correct (3/4 = 0.75 accuracy).  Correct weight units:
@@ -626,7 +617,6 @@ def test_composite_scoring_blank_gap_and_trailing_unfinished_cells(app, make_use
     assert response.status_code == 200, response.get_json()
     result = response.get_json()["session"]
     assert result["answers"][0]["fields_in_scope"] == [True, True, True, True]
-    assert "earned_points" not in result["answers"][0]
     assert result["total_chars"] == 31
     assert result["speed_cpm"] == 31
     assert result["weighted_speed_cpm"] == pytest.approx(189.0, rel=0.01)

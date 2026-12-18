@@ -9,7 +9,7 @@ defineProps({
 <template>
   <div class="score-formula">
     <span class="muted">
-      综合得分 = 100 × (1 − e<sup>−净加权速度 / 800</sup>)
+      得分 = 100 × (1 − e<sup>−净加权速度 / 800</sup>)
     </span>
     <strong>
       100 × {{ formatFactor(result.speed_factor) }} ≈ {{ formatScore(result.raw_score) }}

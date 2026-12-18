@@ -2,7 +2,7 @@
 
 score = 100 × (1 − e^(−net weighted units per minute / 800)).
 Only fully correct cells contribute units; wrong, blank, and unfinished cells
-contribute zero.  Thresholds are hard gates, never score multipliers.
+contribute zero.  Thresholds are hard gates.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from app.services import scoring
 def test_evaluate_judges_cells_and_counts_only_correct_work():
     correct = scoring.evaluate(1, ["张三", "001"], ["张三", "001"])
     wrong = scoring.evaluate(2, ["李四", "0.99"], ["李四", "1.00"])
-    assert "is_correct" not in correct
     assert correct["chars"] == 5
     assert correct["weighted_units"] == 46  # 张三 28 + 001 18
     assert correct["fields_correct"] == [True, True]
@@ -140,8 +139,8 @@ def test_more_correct_work_at_the_same_duration_always_scores_higher():
     assert one["weighted_speed_cpm"] == 28.0
     assert two["weighted_speed_cpm"] == 56.0
     assert one["raw_score"] < two["raw_score"]
-    # No separate completion multiplier: the score difference comes entirely
-    # from the amount of correct work at the same duration.
+    # The score difference comes from the amount of correct work at the same
+    # duration.
     assert two["raw_score"] == round(100 * scoring.speed_factor(56.0), 1)
     assert one["completion_rate"] == 0.5
     assert two["completion_rate"] == 1.0
@@ -283,7 +282,7 @@ def test_thresholds_zero_the_effective_score_but_keep_the_ungated_raw_score():
     )["score"] == 0
 
 
-def test_completion_is_an_input_to_net_work_and_a_gate_not_a_multiplier():
+def test_completion_is_an_input_to_net_work_and_a_gate():
     results = [
         scoring.evaluate(1, ["张三", "1250.50"], ["张三", "   "], 1000),
         scoring.evaluate(2, ["李四", "0.99"], ["", "0.99"], 1000),
@@ -323,7 +322,6 @@ def test_completion_is_an_input_to_net_work_and_a_gate_not_a_multiplier():
     assert half_wrong["completion_rate"] == 1.0
     assert full["raw_score"] > half_wrong["raw_score"]
     assert half_wrong["raw_score"] == summary["raw_score"]
-    # Completion is not applied as a second multiplicative factor.
     assert summary["raw_score"] == round(100 * summary["speed_factor"], 1)
 
     empty = scoring.summarize(

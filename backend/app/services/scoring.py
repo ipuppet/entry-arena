@@ -1,12 +1,10 @@
 """Net correct-work scoring shared by practice and competition.
 
-The score measures productive, correct data-entry work per minute rather than
-multiplying several independent ratio factors:
+The score measures productive, correct data-entry work per minute:
 
 * Only **fully correct cells** contribute.  A correct cell contributes its
   target's difficulty-weighted units; a wrong, blank, or unfinished cell
-  contributes zero.  Errors and missing work therefore lower the score
-  naturally, without double-penalising accuracy and completion separately.
+  contributes zero.
 * ``weighted_speed_cpm`` is the weighted units of correct cells per minute.
   ``speed_cpm`` is the plain non-whitespace character rate of correct cells
   per minute.
@@ -24,7 +22,7 @@ any makes the effective ``score`` 0 while ``raw_score`` keeps the ungated
 net-work score.  ``accuracy`` is the conditional accuracy within the
 in-scope range through the last non-whitespace input, and ``completion_rate``
 is filled non-whitespace cells ÷ total cells; both are diagnostics and
-threshold inputs, not separate score multipliers.
+threshold inputs.
 """
 from __future__ import annotations
 
@@ -33,8 +31,8 @@ import unicodedata
 
 
 # Relative weight units per character, grouped by input difficulty.  These
-# units now only measure typing work for the speed factor (they are no longer
-# converted to points); keeping them as integers avoids float drift.
+# units measure typing work for the speed factor; keeping them as integers
+# avoids float drift.
 CHARACTER_WEIGHT_UNITS = {
     "digit": 6,        # 0-9 and other decimal digits: fast on a numeric row
     "lower": 7,        # lowercase letters
@@ -154,8 +152,7 @@ def mark_fields_in_scope(results: list[dict]) -> list[dict]:
 def evaluate(seq: int, targets: list, inputs: list, elapsed_ms: int | None = None) -> dict:
     """Judge one question row's cells independently.
 
-    There is deliberately no row-level correct/wrong result and no per-cell
-    score.  ``fields_correct`` records each cell (strict string equality,
+    ``fields_correct`` records each cell (strict string equality,
     keeping leading zeros and case); ``fields_in_scope`` marks the cells at
     or before the last non-whitespace input in the whole attempt (filled in
     by :func:`mark_fields_in_scope`).  ``chars`` and ``weighted_units`` are

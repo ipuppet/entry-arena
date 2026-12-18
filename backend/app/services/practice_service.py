@@ -699,9 +699,7 @@ def _finalize_session_locked(
 
     # Correctness is judged per cell, then aggregated into the whole-attempt
     # net correct-work score from the snapshotted rows and selected columns.
-    # Wrong, blank, and unfinished cells contribute no productive work, so
-    # both practice and competition naturally reward accuracy and completion
-    # without multiplying separate ratio factors.
+    # Wrong, blank, and unfinished cells contribute no productive work.
     total_cells = len(session.questions) * len(session.columns or [])
     summary = scoring.summarize(results, total_cells, duration_ms)
     thresholds_met = True

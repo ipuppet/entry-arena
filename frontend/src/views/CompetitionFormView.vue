@@ -353,7 +353,7 @@ onMounted(load)
             <span>%</span>
           </div>
           <div class="form-hint">
-            默认 80%；完成度 = 已填写非空白内容的格数 ÷ 比赛总格数（题目行数 × 所选列数）。它是资格阈值，不另乘得分；0 表示不限制完成度。
+            默认 80%；完成度 = 已填写非空白内容的格数 ÷ 比赛总格数（题目行数 × 所选列数）。它是资格阈值；0 表示不限制完成度。
           </div>
         </div>
       </div>
@@ -364,7 +364,7 @@ onMounted(load)
         <strong>当前阈值：</strong>
         速度 ≥ {{ Number(minSpeedCpm) || 0 }} 字符/分钟，正确率 ≥
         {{ formatAccuracy(accuracyPercentToRatio()) }}，完成度 ≥
-        {{ formatAccuracy(completionPercentToRatio()) }}；达到阈值后按综合评分计分，低于任一阈值得分记为 0 分。
+        {{ formatAccuracy(completionPercentToRatio()) }}；达到阈值后按原始得分计分，低于任一阈值得分记为 0 分。
         <RouterLink to="/scoring">计分说明</RouterLink>
       </div>
 

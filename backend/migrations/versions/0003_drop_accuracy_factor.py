@@ -1,8 +1,4 @@
-"""Drop the legacy accuracy_factor diagnostic columns.
-
-Net correct-work scoring no longer uses an accuracy multiplier; accuracy
-remains available in ``answer_sessions.accuracy`` for diagnostics and old
-factor values are derivable from it.
+"""Drop the unused accuracy_factor columns.
 
 Revision ID: 0003_drop_accuracy_factor
 Revises: 0002_min_completion

@@ -1,3 +1,17 @@
+/*
+ * Self-hosted numeric font. The previous number styles relied on the system
+ * monospace stack, whose zero glyph differs between devices (plain, dotted or
+ * slashed). Inter has a plain zero at every weight, so numbers look the same
+ * everywhere.
+ */
+@font-face {
+  font-family: 'Entry Numeric';
+  src: url('./assets/fonts/inter-variable.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
   --bg: #f3f5f9;
   --surface: #ffffff;
@@ -17,6 +31,8 @@
   --radius: 10px;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 16px rgba(16, 24, 40, 0.05);
   --mono: 'SFMono-Regular', 'JetBrains Mono', 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  --numeric: 'Entry Numeric', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial,
+    sans-serif;
 }
 
 * {
@@ -394,7 +410,7 @@ p {
 }
 
 .table .num {
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-variant-numeric: tabular-nums;
 }
 
@@ -508,7 +524,7 @@ p {
 .stat-card .value {
   font-size: 1.5rem;
   font-weight: 700;
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-variant-numeric: tabular-nums;
   margin-top: 2px;
 }
@@ -541,7 +557,7 @@ p {
 }
 
 .score-formula strong {
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-variant-numeric: tabular-nums;
 }
 
@@ -808,4 +824,3 @@ p {
   flex-wrap: wrap;
   align-items: center;
 }
-

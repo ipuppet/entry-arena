@@ -725,7 +725,7 @@ onBeforeUnmount(() => {
 }
 
 .info-value {
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-size: 1.4rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -793,7 +793,7 @@ onBeforeUnmount(() => {
 }
 
 .countdown-inline {
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-variant-numeric: tabular-nums;
 }
 

@@ -824,6 +824,7 @@ watch(
 }
 
 .ph-stat strong {
+  font-family: var(--numeric);
   font-size: 1.15rem;
   font-variant-numeric: tabular-nums;
 }
@@ -953,7 +954,7 @@ watch(
 }
 
 .target-num {
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-size: 0.88rem;
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -1084,7 +1085,7 @@ kbd {
 }
 
 .score-num {
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-size: 3rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;

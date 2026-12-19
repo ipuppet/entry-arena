@@ -121,7 +121,7 @@ import { WEIGHT_GROUPS as weightGroups } from '../utils/scoringMeta'
 }
 
 .weight-item strong {
-  font-family: var(--mono);
+  font-family: var(--numeric);
   font-variant-numeric: tabular-nums;
   color: var(--primary-dark);
 }

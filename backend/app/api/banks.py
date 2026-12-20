@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_login import current_user, login_required
 
-from app.services import bank_service
-from app.utils import ApiError, parse_pagination, json_body
+from app.infra.rate_limit import reserve_or_raise
+from app.services import bank as bank_service
+from app.services.bank_import import parse_upload, too_large_error
+from app.utils import parse_pagination, json_body
+from app.errors import ApiError
 
 bp = Blueprint("banks", __name__, url_prefix="/banks")
 
@@ -37,6 +40,38 @@ def create_bank():
         columns=data.get("columns"),
     )
     return jsonify({"bank": bank.to_dict(include_owner=True)}), 201
+
+
+@bp.post("/import")
+@login_required
+def import_bank_file():
+    """Parse an uploaded PDF/Excel file and return rows for preview.
+
+    Nothing is persisted and the uploaded bytes are deleted before the
+    response is sent.  The client saves the returned rows with the normal
+    ``POST /banks`` + ``PUT /banks/{uuid}/questions`` flow.
+    """
+    config = current_app.config
+    max_bytes = int(config["BANK_IMPORT_MAX_BYTES"])
+    # The 2MB global JSON limit must not reject a legitimate 10MB upload, but
+    # it must stay in place for every other endpoint.  Flask applies this
+    # per-request override before reading the multipart body.
+    request.max_content_length = max_bytes + 128 * 1024
+
+    reserve_or_raise(
+        f"bank-import:{current_user.id}",
+        "BANK_IMPORT_LIMIT",
+        "BANK_IMPORT_WINDOW_SECONDS",
+        message="文件解析过于频繁，请稍后再试",
+    )
+
+    if request.content_length is not None and request.content_length > max_bytes + 128 * 1024:
+        raise too_large_error(max_bytes)
+    upload = request.files.get("file")
+    if upload is None:
+        raise ApiError("FILE_REQUIRED", "请选择要上传的文件", 400)
+    result = parse_upload(upload, max_bytes=max_bytes)
+    return jsonify(result)
 
 
 @bp.get("/<uuid>")

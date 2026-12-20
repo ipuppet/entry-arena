@@ -11,7 +11,6 @@ from app.config import validate_secret
 from app.extensions import db
 from app.models.competition import Competition, CompetitionParticipant
 from app.models.practice import AnswerSession
-from app.models.user import User
 from app.utils import utcnow
 
 from tests.conftest import (
@@ -465,7 +464,11 @@ def test_competition_invite_code_privacy_rate_limit_and_rules(app, make_user):
     assert result["accuracy"] == 0.5
     assert result["thresholds_met"] is False
     assert result["score"] == 0
-    assert alice.post(f"/api/competitions/{comp_uuid}/finish").status_code == 200
+    # Alice was the last participant to submit, so the untimed room is now
+    # finished automatically.
+    finished = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    assert finished["status"] == "finished"
+    assert finished["finished_at"] is not None
     # Once accepted, a retry is an idempotent read of the recorded result even
     # if the competition or request payload changed meanwhile.
     late = finish_practice(

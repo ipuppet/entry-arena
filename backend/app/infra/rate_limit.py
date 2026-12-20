@@ -12,6 +12,10 @@ import threading
 import time
 from collections import deque
 
+from flask import current_app
+
+from app.errors import ApiError
+
 # Expired keys are swept periodically so unauthenticated traffic cannot make
 # the limiter dictionaries grow forever.  Each reservation also cleans the
 # key it touches.
@@ -141,3 +145,26 @@ def limiter_from_app(app) -> SlidingWindowLimiter:
         limiter = SlidingWindowLimiter()
         app.extensions["rate_limiter"] = limiter
     return limiter
+
+
+def reserve_or_raise(
+    key: str,
+    limit_key: str,
+    window_key: str,
+    *,
+    message: str = "操作过于频繁，请稍后再试",
+):
+    """Reserve one attempt for a config-driven rate limit or raise 429.
+
+    Returns ``(limiter, token)`` so the caller can release a reservation when
+    the attempt turns out to be a success.
+    """
+    limiter = limiter_from_app(current_app._get_current_object())
+    allowed, retry_after, token = limiter.try_reserve(
+        key,
+        current_app.config[limit_key],
+        current_app.config[window_key],
+    )
+    if not allowed:
+        raise ApiError("RATE_LIMITED", message, 429, retry_after=retry_after)
+    return limiter, token

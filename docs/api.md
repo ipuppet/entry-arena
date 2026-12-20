@@ -112,6 +112,35 @@
 
 需登录，任何用户均可创建（每位用户最多 20 个题库，`MAX_BANKS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：`{ "name": "柜面业务录入", "description": "", "visibility": "private", "columns": [{ "header": "姓名" }, { "header": "证件号码" }, { "header": "账号" }, { "header": "金额" }] }`。`columns` **必填**且为 1–12 个 `{key?, header}` 对象（省略、空数组或字符串数组返回 `400 VALIDATION_ERROR`）。响应 `201 { "bank": {...} }`，初始 `draft`、题数 0，列 key 由服务端生成。`visibility` 默认 `private`，表示仅自己保存、自己练习的自有题库；设为 `public` 后仍需提交审核并通过才对外可见。
 
+### POST `/api/banks/import`
+
+需登录。解析新建题库时上传的 PDF / Excel 文件，**只返回解析结果，不创建或修改题库**。请求为 `multipart/form-data`，文件字段名 `file`。
+
+- 支持格式：PDF（固定 7 列模板，列边界见 `backend/app/services/bank_import/pdf_table_extractor.py` 的 `X_BOUNDS`）与 Excel `.xlsx` / `.xlsm`（读取第一个有数据的工作表，首行为表头）。格式按文件头字节识别，扩展名与内容不匹配返回 `415 UNSUPPORTED_FILE_TYPE`。
+- 单文件最大 10MB（`BANK_IMPORT_MAX_BYTES`，仅本接口生效），超出返回 `413 FILE_TOO_LARGE`；空文件 `400 EMPTY_FILE`；缺少文件字段 `400 FILE_REQUIRED`。
+- 每个用户默认每 10 分钟最多 20 次解析尝试（固定策略，见 `backend/app/limits.py`），超出返回 `429 RATE_LIMITED` 与 `Retry-After`。
+- Excel 数字单元格转成字符串（整数不带 `.0`，布尔值为 `TRUE`/`FALSE`，日期为 ISO 字符串）；单元格内 Tab/换行折叠为空格并去首尾空白。空表头自动补为 `列N`，重复表头按不区分大小写追加 `_2`、`_3`…。其余校验与 `PUT /api/banks/{uuid}/questions` 一致：1–12 列、1–1000 道题、表头 1–20 字、每格 1–120 字且非空，不合法返回 `400 VALIDATION_ERROR` 或 `422 FILE_PARSE_FAILED`。
+- 上传文件仅写入临时目录，解析后（成功或失败）在返回前删除；服务端不保存文件、不落库。解析在独立子进程中执行，有 CPU/内存/文件大小/墙钟超时限制，不执行 Excel 公式、宏或外部链接，不触发 PDF 内嵌 JavaScript、打开动作、表单或附件。超时返回 `422 IMPORT_TIMEOUT`。
+
+成功响应 `200`：
+
+```json
+{
+  "format": "xlsx",
+  "row_count": 2,
+  "columns": [
+    { "key": "col_9f2a1b3c", "header": "姓名" },
+    { "key": "col_1a2b3c4d", "header": "金额" }
+  ],
+  "questions": [
+    { "values": ["张三", "1250.50"] },
+    { "values": ["李四", "0.99"] }
+  ]
+}
+```
+
+前端用返回的 `columns` 与 `questions` 填入新建表单供预览、修改，再按 `POST /api/banks` + `PUT /api/banks/{uuid}/questions` 正常保存。
+
 ### GET `/api/banks/{uuid}`
 
 需登录。可见性：创建者 / 管理员可见全部；其他人仅可见 `approved + public`；否则 `404 BANK_NOT_FOUND`。
@@ -237,7 +266,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/practice/sessions/{uuid}/finish`
 
-仅本人可提交（管理员也不能代交，`403 FORBIDDEN`）。须先 `shown`，否则 `409 TIMING_NOT_STARTED`。被接受的提交是幂等的：同一会话再次调用时直接返回已记录的完成结果，不重新计分、不修改答案、不追加分段；非 `in_progress`（已放弃/失效）返回 `409 SESSION_FINISHED`。比赛 session 还要求所属比赛仍为 `running`（否则 `409 COMPETITION_FINISHED`）且对应的参赛记录仍为 `in_progress`（否则 `SESSION_NOT_ACTIVE`）；创建者手动结束比赛时，所有进行中的比赛 session 立即置为 `abandoned`，之后提交被拒绝。限时比赛到达 `deadline_at` 后仍有一个 `COMPETITION_DEADLINE_GRACE_SECONDS`（默认 2 秒）宽限期：期间到达的 finish 按正常提交计分但 `duration_ms` 封顶到从 `timing_started_at` 到 `deadline_at` 的时长；宽限期满由服务端强制提交，之后才到达的 finish 幂等返回服务端已强制提交的结果（`auto_submitted=true`），不会用迟到答案重新计分。
+仅本人可提交（管理员也不能代交，`403 FORBIDDEN`）。须先 `shown`，否则 `409 TIMING_NOT_STARTED`。被接受的提交是幂等的：同一会话再次调用时直接返回已记录的完成结果，不重新计分、不修改答案、不追加分段；非 `in_progress`（已放弃/失效）返回 `409 SESSION_FINISHED`。比赛 session 还要求所属比赛仍为 `running`（否则 `409 COMPETITION_FINISHED`）且对应的参赛记录仍为 `in_progress`（否则 `SESSION_NOT_ACTIVE`）；创建者手动结束比赛时，所有进行中的比赛 session 立即置为 `abandoned`，之后提交被拒绝。限时比赛到达 `deadline_at` 后仍有一个 2 秒宽限期：期间到达的 finish 按正常提交计分但 `duration_ms` 封顶到从 `timing_started_at` 到 `deadline_at` 的时长；约 2 秒宽限期满由服务端强制提交，之后才到达的 finish 幂等返回服务端已强制提交的结果（`auto_submitted=true`），不会用迟到答案重新计分。
 
 ```json
 {
@@ -414,7 +443,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### 参赛者状态与排行榜
 
-- `joined`：已加入未开始答题；`in_progress`：答题中（`session_uuid` 指向自己的 session）；`finished`：已提交（含倒计时到点由服务端强制提交，其 session `auto_submitted=true`）；`abandoned`：创建者手动结束比赛时尚未提交。限时比赛中，全员均已完赛或放弃时房间自动结束；仅已加入但未开始的人不会消耗时限，并会使房间保持开放直到其开始或创建者手动结束。不限时比赛仍由创建者手动结束。
+- `joined`：已加入未开始答题；`in_progress`：答题中（`session_uuid` 指向自己的 session）；`finished`：已提交（含倒计时到点由服务端强制提交，其 session `auto_submitted=true`）；`abandoned`：创建者手动结束比赛时尚未提交。无论是否限时，全员均已完赛或放弃时房间自动结束（不限时比赛在最后一名参赛者提交时检查并结束）；仅已加入但未开始的人不会消耗时限，并会使房间保持开放直到其开始或创建者手动结束。
 - `leaderboard` 是数组，每项为 participant 字段 + `user`（`uuid,username,nickname,branch`）+ 完赛者的 `rank`（从 1 开始）。排序：所有 `finished` 在前，依次按 `score` 降序、`speed_cpm` 降序、`accuracy` 降序、`duration_ms` 升序；其他状态排后、`rank` 为空。
 - 未达阈值的完赛者：`score=0`、`raw_score` 保留未计门槛的净正确工作量分（0–100）、`thresholds_met` 记录在 session 中。比赛 `accuracy` 与练习一致：计分项截至最后一个非空输入所在格，之后未完成格不计入分母（末尾未输完的正确前缀同样不计分、不计完成度，含错误的未输完输入判错）；速度异常（`speed_plausible=false`）或完成度不足也判为未达阈值；`speed_cpm` 用时由服务端计时。participant / leaderboard 另返回 `completed_cells`、`completion_rate` 与 `overall_accuracy`。达到阈值时 `score=raw_score`。
 
@@ -486,16 +515,16 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ## 6. 实现说明
 
-比赛详情的实时更新通过 `WS /api/competitions/{uuid}/ws`（Flask-Sock）推送，不轮询。判分逻辑集中在纯函数 `backend/app/services/scoring.py`，比赛服务在 `backend/app/services/competition_service.py`。
+比赛详情的实时更新通过 `WS /api/competitions/{uuid}/ws`（Flask-Sock）推送，不轮询。判分逻辑集中在纯函数 `backend/app/services/scoring.py`，比赛服务在 `backend/app/services/competition/`（lifecycle / participation / deadlines / queries / core）。
 
 安全实现补充：
 
-- 登录、注册、邀请码使用进程内滑动窗口限流器（`backend/app/rate_limit.py`）；WebSocket 通知也在进程内广播。`scripts/start.sh` 使用 Gunicorn **1 个 gthread worker + 多线程**（`THREADS`，默认 64）以共享这些内存状态，每个打开的 WebSocket 占用一个线程；多 worker/多实例部署需换成共享存储与消息总线（如 Redis）。
+- 登录、注册、邀请码使用进程内滑动窗口限流器（`backend/app/infra/rate_limit.py`）；WebSocket 通知也在进程内广播。`scripts/start.sh` 使用 Gunicorn **1 个 gthread worker + 多线程**（`THREADS`，默认 64）以共享这些内存状态，每个打开的 WebSocket 占用一个线程；多 worker/多实例部署需换成共享存储与消息总线（如 Redis）。
 - CORS：仅对 `/api` 响应且 Origin 同源或在 `FRONTEND_ORIGINS` 中时返回精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`；预检允许 `Content-Type`、`Accept`，`Vary: Origin`，错误响应同样携带 CORS 头。Flask 只提供 `/api` 与比赛 WebSocket，不带 SPA/静态资源路由（`/`、`/banks`、`/static/...` 均为 404）。
 - 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用可重入锁，并在锁内刷新数据库状态，关闭并发状态转换与删除竞态窗口；普通练习创建/完成/取消用练习锁（锁顺序：比赛→练习），题库写操作用题库锁，管理员用户/最后管理员校验用管理员用户锁，配额检查与创建在同一把锁内；这些锁均为单进程线程锁，部署固定单 worker。
 - 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 按 `user_id` 撤回 WebSocket，快照复核版本；WS 每用户最多 4 个、全局最多 32 个（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限关闭码 4429。
 - 反向代理：`TRUSTED_PROXY_HOPS` 默认 0（不信任 `X-Forwarded-*`）；仅在可信 Nginx 等代理后用该变量设置层数，Werkzeug `ProxyFix` 会重写请求的 remote_addr/scheme/host，使限流与审计使用真实客户端 IP。限流器的预留/释放是原子操作并定期清理过期键。用户名统一转小写（大小写不敏感）。Origin 校验比较完整 `scheme://host[:port]` 而不是只比较 netloc。
-- 限时比赛：`countdown_seconds` 从每位参赛者自己的首次 `shown` 起算，个人截止时间为 `timing_started_at + countdown_seconds`；开始比赛不会开始计时。后台守护线程默认每 1 秒检查到点参赛者（`COMPETITION_SCHEDULER_INTERVAL_SECONDS`），宽限期默认 2 秒（`COMPETITION_DEADLINE_GRACE_SECONDS`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，仅该参赛者 `auto_submitted=true`。其他已开始或尚未开始的参赛者不受影响。任一参赛者被强制提交或全员完成导致房间结束时广播 WebSocket 快照。宽限期外该参赛者的 shown/checkpoints 返回 `409 COMPETITION_FINISHED`，finish 先触发强制提交再幂等返回已提交结果；尚未开始的参赛者仍可开始并得到完整限时。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
+- 限时比赛：`countdown_seconds` 从每位参赛者自己的首次 `shown` 起算，个人截止时间为 `timing_started_at + countdown_seconds`；开始比赛不会开始计时。后台守护线程默认每 1 秒检查到点参赛者，宽限期默认 2 秒（固定策略，见 `backend/app/limits.py`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，仅该参赛者 `auto_submitted=true`。其他已开始或尚未开始的参赛者不受影响。任一参赛者被强制提交或全员完成导致房间结束时广播 WebSocket 快照。宽限期外该参赛者的 shown/checkpoints 返回 `409 COMPETITION_FINISHED`，finish 先触发强制提交再幂等返回已提交结果；尚未开始的参赛者仍可开始并得到完整限时。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
 - `duration_ms` 以首次 `shown` 的服务端收包时间为起点，终点优先取服务端已确认且内容与最终答案一致的完成分段收包时间，否则取首次被接受的 `finish` 服务端收包时间（限时比赛到达截止时间时封顶）；分段确认使用链式摘要和服务端收包时间线；提交输入不限长度，错误/超长格按严格相等判错；练习与比赛统一以截至最后一个非空输入所在格的计分项为正确率分母（末尾未输完的正确前缀不计分、不计完成度，含错误的未输完输入判错）；速度、加权单位只统计正确格，加权速度超过合理上限时速度系数归零。
 - 普通练习未完成会话可通过取消接口删除，取消不计入历史与统计；比赛答题不能取消，但可退出后继续。
 - 每个用户最多 10 个未完成练习（超时普通练习自动置为 `abandoned` 释放额度）、最多 5000 条练习记录（`MAX_ACTIVE_SESSIONS` / `MAX_SESSIONS_PER_USER` / `STALE_SESSION_HOURS` 可配置）。

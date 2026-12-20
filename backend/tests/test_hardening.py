@@ -10,8 +10,8 @@ from flask import jsonify, request
 from app import create_app
 from app.extensions import db
 from app.models.user import User
-from app.rate_limit import SlidingWindowLimiter
-from app.realtime import CompetitionHub
+from app.infra.rate_limit import SlidingWindowLimiter
+from app.infra.realtime import CompetitionHub
 from tests.conftest import create_bank, login_as, register
 
 

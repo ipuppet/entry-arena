@@ -149,11 +149,17 @@ def test_competition_websocket_pushes_personalized_updates(app, make_user):
     headers = {"Origin": FRONTEND_ORIGIN, "Cookie": f"session={session_cookie}"}
     ws = None
     try:
-        # Handshake guards reject missing authentication and untrusted origins.
-        with pytest.raises(WebSocketConnectionError):
+        # Handshake guards reject missing authentication and untrusted origins
+        # before the WebSocket upgrade is accepted.
+        with pytest.raises(WebSocketConnectionError) as unauthorized:
             Client.connect(ws_url, headers={"Origin": FRONTEND_ORIGIN})
-        with pytest.raises(WebSocketConnectionError):
-            Client.connect(ws_url, headers={"Origin": "http://evil.test", "Cookie": headers["Cookie"]})
+        assert unauthorized.value.status_code == 401
+        with pytest.raises(WebSocketConnectionError) as bad_origin:
+            Client.connect(
+                ws_url,
+                headers={"Origin": "http://evil.test", "Cookie": headers["Cookie"]},
+            )
+        assert bad_origin.value.status_code == 403
 
         ws = Client.connect(ws_url, headers=headers)
         message = json.loads(ws.receive(timeout=3))
@@ -194,13 +200,12 @@ def test_competition_websocket_pushes_personalized_updates(app, make_user):
         response = finish_practice(bob, session_uuid, [])
         assert response.status_code == 200, response.get_json()
         message = json.loads(ws.receive(timeout=3))
+        # Bob was the only participant: his finish closes the room and the
+        # auto-finish snapshot is pushed over the open socket.
+        assert message["competition"]["status"] == "finished"
         bob_row = next(r for r in message["competition"]["leaderboard"] if r["user"]["username"] == "bob")
         assert bob_row["status"] == "finished"
         assert bob_row["score"] == 0
-
-        assert alice.post(f"/api/competitions/{uuid}/finish").status_code == 200
-        message = json.loads(ws.receive(timeout=3))
-        assert message["competition"]["status"] == "finished"
 
         # Deleting the room pushes a removal event and closes the socket.
         assert alice.delete(f"/api/competitions/{uuid}").status_code == 200

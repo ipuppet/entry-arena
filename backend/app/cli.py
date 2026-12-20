@@ -10,7 +10,8 @@ from sqlalchemy import select
 from app.extensions import db
 from app.models.bank import Question, QuestionBank
 from app.models.user import User
-from app.utils import USERNAME_RE, ApiError, clean_text, utcnow
+from app.utils import USERNAME_RE, clean_text, utcnow
+from app.errors import ApiError
 
 DEMO_COLUMNS = [
     {"key": "id_number", "header": "身份证号"},
@@ -50,9 +51,9 @@ def register_cli(app) -> None:
             raise click.ClickException(f"Username {username} already exists")
         if password is None:
             password = click.prompt("Admin password", hide_input=True, confirmation_prompt=True)
-        if len(password) < app.config.get("PASSWORD_MIN_LENGTH", 8):
+        if len(password) < app.config["PASSWORD_MIN_LENGTH"]:
             raise click.ClickException(
-                f"Password must be at least {app.config.get('PASSWORD_MIN_LENGTH', 8)} characters"
+                f"Password must be at least {app.config['PASSWORD_MIN_LENGTH']} characters"
             )
         try:
             nickname = clean_text(nickname or username, "nickname", 1, 32)
@@ -85,7 +86,7 @@ def register_cli(app) -> None:
                 admin_password = click.prompt(
                     "Admin password", hide_input=True, confirmation_prompt=True
                 )
-            if len(admin_password) < app.config.get("PASSWORD_MIN_LENGTH", 8):
+            if len(admin_password) < app.config["PASSWORD_MIN_LENGTH"]:
                 raise click.ClickException("Admin password is too short")
             admin_username = (admin_username or "").strip().lower()
             if not USERNAME_RE.fullmatch(admin_username):

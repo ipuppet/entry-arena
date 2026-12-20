@@ -38,3 +38,6 @@ logs/
 .vscode/
 *.swp
 *.swo
+
+
+*tmp-*

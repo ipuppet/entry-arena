@@ -5,9 +5,10 @@ from __future__ import annotations
 from flask import Blueprint, jsonify, request
 from flask_login import current_user, login_required
 
-from app.realtime import publish_competition_change
-from app.services import practice_service
-from app.utils import ApiError, parse_pagination, json_body
+from app.infra.realtime import publish_competition_change
+from app.services import practice
+from app.utils import parse_pagination, json_body
+from app.errors import ApiError
 
 bp = Blueprint("practice", __name__, url_prefix="/practice")
 
@@ -22,7 +23,7 @@ def create_session():
     preview = data.get("preview", False)
     if not isinstance(preview, bool):
         raise ApiError("VALIDATION_ERROR", "preview 必须是布尔值", 400)
-    result = practice_service.create_session(
+    result = practice.create_session(
         current_user,
         bank_uuid,
         preview=preview,
@@ -46,8 +47,8 @@ def create_session():
 @bp.post("/sessions/<uuid>/finish")
 @login_required
 def finish_session(uuid: str):
-    session = practice_service.require_session(uuid, current_user)
-    session = practice_service.finish_session(session, current_user, json_body())
+    session = practice.require_session(uuid, current_user)
+    session = practice.finish_session(session, current_user, json_body())
     if session.competition_id is not None:
         competition = session.competition
         if competition is not None:
@@ -61,8 +62,8 @@ def finish_session(uuid: str):
 @login_required
 def mark_session_shown(uuid: str):
     """Acknowledge that the questions are visible; starts server receipt timing."""
-    session = practice_service.require_session(uuid, current_user)
-    session = practice_service.mark_session_shown(session, current_user)
+    session = practice.require_session(uuid, current_user)
+    session = practice.mark_session_shown(session, current_user)
     return jsonify({"session": session.to_dict(include_answers=True)})
 
 
@@ -70,15 +71,15 @@ def mark_session_shown(uuid: str):
 @login_required
 def save_checkpoint(uuid: str):
     """Confirm a progress segment and return its receipt/chained hash ack."""
-    session = practice_service.require_session(uuid, current_user)
-    return jsonify(practice_service.save_checkpoint(session, current_user, json_body()))
+    session = practice.require_session(uuid, current_user)
+    return jsonify(practice.save_checkpoint(session, current_user, json_body()))
 
 
 @bp.post("/sessions/<uuid>/cancel")
 @login_required
 def discard_session(uuid: str):
-    session = practice_service.require_session(uuid, current_user)
-    practice_service.discard_session(session, current_user)
+    session = practice.require_session(uuid, current_user)
+    practice.discard_session(session, current_user)
     return jsonify({"ok": True})
 
 
@@ -87,13 +88,13 @@ def discard_session(uuid: str):
 def list_sessions():
     page, page_size = parse_pagination()
     status = request.args.get("status")
-    return jsonify(practice_service.list_sessions(current_user, page, page_size, status))
+    return jsonify(practice.list_sessions(current_user, page, page_size, status))
 
 
 @bp.get("/sessions/<uuid>")
 @login_required
 def get_session(uuid: str):
-    session = practice_service.require_session(uuid, current_user)
+    session = practice.require_session(uuid, current_user)
     data = session.to_dict(include_answers=True, include_user=True)
     checkpoints = [
         checkpoint.to_dict()
@@ -110,4 +111,4 @@ def my_stats():
     except (TypeError, ValueError):
         raise ApiError("VALIDATION_ERROR", "recent 必须是整数", 400)
     recent = max(1, min(recent, 20))
-    return jsonify(practice_service.practice_stats_for(current_user, recent))
+    return jsonify(practice.practice_stats_for(current_user, recent))

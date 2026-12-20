@@ -1,0 +1,61 @@
+"""Fixed product policy limits.
+
+These values do not vary by deployment, so they are not environment variables.
+``apply_defaults`` copies them into ``app.config`` once at startup; code reads
+them from there and tests can lower a limit on a single app instance with
+``app.config["MAX_BANKS_PER_USER"] = 1``.
+"""
+
+from __future__ import annotations
+
+# Authentication and anti-abuse.
+PASSWORD_MIN_LENGTH = 8
+LOGIN_FAILURE_LIMIT = 10
+LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60
+REGISTER_LIMIT = 5
+REGISTER_WINDOW_SECONDS = 60 * 60
+JOIN_CODE_FAILURE_LIMIT = 30
+JOIN_CODE_FAILURE_WINDOW_SECONDS = 15 * 60
+
+# Per-user quotas.
+MAX_BANKS_PER_USER = 20
+MAX_COMPETITIONS_PER_USER = 100
+MAX_ACTIVE_SESSIONS = 10
+MAX_SESSIONS_PER_USER = 5000
+STALE_SESSION_HOURS = 24
+
+# Question-bank file import.
+BANK_IMPORT_LIMIT = 20
+BANK_IMPORT_WINDOW_SECONDS = 600
+BANK_IMPORT_TIMEOUT_SECONDS = 30
+
+# Timed competitions: how often the background ticker checks deadlines and how
+# long a finish sent right at the deadline still counts as on time.
+COMPETITION_SCHEDULER_INTERVAL_SECONDS = 1.0
+COMPETITION_DEADLINE_GRACE_SECONDS = 2.0
+
+DEFAULTS = {
+    "PASSWORD_MIN_LENGTH": PASSWORD_MIN_LENGTH,
+    "LOGIN_FAILURE_LIMIT": LOGIN_FAILURE_LIMIT,
+    "LOGIN_FAILURE_WINDOW_SECONDS": LOGIN_FAILURE_WINDOW_SECONDS,
+    "REGISTER_LIMIT": REGISTER_LIMIT,
+    "REGISTER_WINDOW_SECONDS": REGISTER_WINDOW_SECONDS,
+    "JOIN_CODE_FAILURE_LIMIT": JOIN_CODE_FAILURE_LIMIT,
+    "JOIN_CODE_FAILURE_WINDOW_SECONDS": JOIN_CODE_FAILURE_WINDOW_SECONDS,
+    "MAX_BANKS_PER_USER": MAX_BANKS_PER_USER,
+    "MAX_COMPETITIONS_PER_USER": MAX_COMPETITIONS_PER_USER,
+    "MAX_ACTIVE_SESSIONS": MAX_ACTIVE_SESSIONS,
+    "MAX_SESSIONS_PER_USER": MAX_SESSIONS_PER_USER,
+    "STALE_SESSION_HOURS": STALE_SESSION_HOURS,
+    "BANK_IMPORT_LIMIT": BANK_IMPORT_LIMIT,
+    "BANK_IMPORT_WINDOW_SECONDS": BANK_IMPORT_WINDOW_SECONDS,
+    "BANK_IMPORT_TIMEOUT_SECONDS": BANK_IMPORT_TIMEOUT_SECONDS,
+    "COMPETITION_SCHEDULER_INTERVAL_SECONDS": COMPETITION_SCHEDULER_INTERVAL_SECONDS,
+    "COMPETITION_DEADLINE_GRACE_SECONDS": COMPETITION_DEADLINE_GRACE_SECONDS,
+}
+
+
+def apply_defaults(app) -> None:
+    """Install policy defaults unless the caller already supplied a value."""
+    for key, value in DEFAULTS.items():
+        app.config.setdefault(key, value)

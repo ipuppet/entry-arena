@@ -1,4 +1,4 @@
-"""Timed competitions: per-participant countdown, grace finish and force-submit."""
+"""Competition countdowns and auto-finish once all participants submit."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from app.extensions import db
 from app.models.competition import Competition
 from app.models.practice import AnswerSession
-from app.services import competition_service
+from app.services import competition as competition_service
 from app.utils import utcnow
 
 from tests.conftest import (
@@ -102,7 +102,8 @@ def test_countdown_setting_validation_and_per_attempt_deadline_metadata(app, mak
     # A repeated shown receipt is idempotent and cannot reset the countdown.
     assert show_practice(alice, session["uuid"])["competition"]["deadline_at"] == deadline
 
-    # Untimed rooms keep manual-finish behavior and are ignored by the ticker.
+    # Untimed rooms are ignored by the deadline ticker; only a participant's
+    # finish request can close them automatically.
     untimed = alice.post(
         "/api/competitions", json={"title": "不限时", "bank_uuid": bank["uuid"]}
     ).get_json()["competition"]
@@ -121,6 +122,54 @@ def test_countdown_setting_validation_and_per_attempt_deadline_metadata(app, mak
         alice.get(f"/api/competitions/{untimed['uuid']}").get_json()["competition"]["status"]
         == "running"
     )
+
+
+def test_untimed_competition_auto_finishes_after_all_participants_submit(app, make_user):
+    alice, bank = _approved_bank(app, make_user)
+    bob = app.test_client()
+    carol = app.test_client()
+    register(bob, "bob")
+    register(carol, "carol")
+    comp = alice.post(
+        "/api/competitions",
+        json={"title": "不限时全员赛", "bank_uuid": bank["uuid"]},
+    ).get_json()["competition"]
+    comp_uuid = comp["uuid"]
+    assert comp["countdown_seconds"] == 0
+    assert alice.post(f"/api/competitions/{comp_uuid}/publish").status_code == 200
+    assert bob.post(f"/api/competitions/{comp_uuid}/join").status_code == 200
+    assert carol.post(f"/api/competitions/{comp_uuid}/join").status_code == 200
+    assert alice.post(f"/api/competitions/{comp_uuid}/start").status_code == 200
+
+    answers = [
+        {"seq": 1, "inputs": ["张三", "1250.50"]},
+        {"seq": 2, "inputs": ["李四", "0.99"]},
+    ]
+    bob_session = bob.post(f"/api/competitions/{comp_uuid}/sessions").get_json()[
+        "session"
+    ]["uuid"]
+    show_practice(bob, bob_session)
+    assert finish_practice(bob, bob_session, answers).status_code == 200
+
+    # Carol joined but has not started, so she has not submitted: the room
+    # stays open for her even though every attempted participant is finished.
+    detail = carol.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    assert detail["status"] == "running"
+    assert detail["finished_at"] is None
+
+    carol_session = carol.post(f"/api/competitions/{comp_uuid}/sessions").get_json()[
+        "session"
+    ]["uuid"]
+    show_practice(carol, carol_session)
+    assert finish_practice(carol, carol_session, answers).status_code == 200
+
+    detail = alice.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
+    assert detail["status"] == "finished"
+    assert detail["finished_at"] is not None
+    statuses = {
+        row["user"]["username"]: row["status"] for row in detail["leaderboard"]
+    }
+    assert statuses == {"bob": "finished", "carol": "finished"}
 
 
 def test_deadline_force_submits_only_the_due_attempt_and_late_start_keeps_full_time(
@@ -148,6 +197,9 @@ def test_deadline_force_submits_only_the_due_attempt_and_late_start_keeps_full_t
 
     # Row 1 is fully confirmed; row 2 is an in-progress draft that has only
     # reached the server through the progress checkpoint.
+    # "李" is a non-empty proper prefix of "李四": as the trailing
+    # unfinished-correct entry it is outside the scoring scope and is not a
+    # wrong cell.  This matches normal finish and the scoring specification.
     checkpoint = {
         "seq": shown["checkpoint_seq"] + 1,
         "prev_hash": shown["checkpoint_hash"],
@@ -201,12 +253,14 @@ def test_deadline_force_submits_only_the_due_attempt_and_late_start_keeps_full_t
         assert row.auto_submitted is True
         assert row.duration_ms == expected_duration_ms
         assert row.correct_cells == 2
-        assert row.wrong_cells == 1
+        assert row.wrong_cells == 0
         assert row.total_cells == 4
-        assert row.counted_cells == 3
-        assert row.accuracy == 0.6667
-        assert row.completed_cells == 3
-        assert row.completion_rate == 0.75
+        assert row.counted_cells == 2
+        assert row.accuracy == 1.0
+        assert row.completed_cells == 2
+        assert row.completion_rate == 0.5
+        # The two completed correct cells are below the default 80%
+        # completion threshold, so the effective score is still gated to 0.
         assert row.thresholds_met is False
         assert row.score == 0
         assert row.raw_score > 0
@@ -218,6 +272,7 @@ def test_deadline_force_submits_only_the_due_attempt_and_late_start_keeps_full_t
     assert detail["status"] == "finished"
     assert detail["answers"][0]["input_values"] == ["张三", "1250.50"]
     assert detail["answers"][1]["input_values"] == ["李", ""]
+    assert detail["answers"][1]["fields_in_scope"] == [False, False]
     bob_row = next(
         p
         for p in bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]["leaderboard"]

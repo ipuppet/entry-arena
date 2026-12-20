@@ -517,7 +517,7 @@ onBeforeUnmount(() => {
           <div class="info-label">每人限时</div>
           <div class="info-value small-value">{{ eachCountdownText }}</div>
           <div class="muted small">
-            {{ countdownConfigured ? '从本人开始答题时计时；到点仅强制提交本人答题' : '未设置时限，由创建者手动结束' }}
+            {{ countdownConfigured ? '从本人开始答题时计时；到点仅强制提交本人答题' : '未设置时限，全员提交后自动结束（创建者可提前结束）' }}
           </div>
         </div>
         <div class="card info-card">

@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import threading
 
-from app.realtime import publish_competition_change
+from app.infra.realtime import publish_competition_change
 
 
 def start_competition_scheduler(app) -> threading.Thread | None:
@@ -23,19 +23,17 @@ def start_competition_scheduler(app) -> threading.Thread | None:
         # The Werkzeug reloader imports the app in its watcher process too;
         # only the serving child must own the scheduler thread.
         return None
-    interval = max(
-        0.2, float(app.config.get("COMPETITION_SCHEDULER_INTERVAL_SECONDS", 1.0))
-    )
+    interval = max(0.2, float(app.config["COMPETITION_SCHEDULER_INTERVAL_SECONDS"]))
     stop_event = threading.Event()
 
     def loop() -> None:
         from app.extensions import db
-        from app.services import competition_service
+        from app.services import competition
 
         while not stop_event.wait(interval):
             try:
                 with app.app_context():
-                    uuids = competition_service.enforce_due_competitions()
+                    uuids = competition.enforce_due_competitions()
                     for uuid in uuids:
                         publish_competition_change(uuid)
             except Exception:  # pragma: no cover - keep the ticker alive

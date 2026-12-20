@@ -1,14 +1,16 @@
-"""Application configuration.
+"""Process-level configuration.
 
-All settings can be overridden through environment variables.  ``backend/.env``
-is loaded *before* the class attributes below are evaluated, so Gunicorn and
-the Flask CLI see the same configuration.
+Only deployment-dependent settings live here.  Product policy limits (quotas,
+rate limits, scheduler cadence) are defined in :mod:`app.limits`; fixed Flask /
+Flask-Login defaults are applied in :func:`app.create_app`.
+
+Environment variables are read once, when this module is imported.  ``backend/.env``
+is loaded first so Gunicorn and the Flask CLI see the same configuration.
 """
 
 from __future__ import annotations
 
 import os
-from datetime import timedelta
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -95,43 +97,26 @@ class Config:
     # PostgreSQL only.  The URL comes from DATABASE_URL and must use the
     # postgresql+psycopg:// driver prefix.
     SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "")
-    SQLALCHEMY_TRACK_MODIFICATIONS = False
-    # gthread workers serve up to THREADS requests at once; the default
-    # SQLAlchemy pool (5 + 10 overflow) would make bursts wait for a
-    # connection.  Keep the pool configurable and recycle stale connections.
+    # gthread workers serve many requests at once; keep the pool large enough
+    # that bursts do not queue for a connection.
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_pre_ping": True,
-        "pool_size": _env_int("DB_POOL_SIZE", 10),
-        "max_overflow": _env_int("DB_MAX_OVERFLOW", 20),
-        "pool_recycle": _env_int("DB_POOL_RECYCLE_SECONDS", 1800),
+        "pool_size": 10,
+        "max_overflow": 20,
+        "pool_recycle": 1800,
     }
 
-    SESSION_COOKIE_HTTPONLY = True
     # Cross-site frontend deployments (for example app.example.com calling
     # api.example.com) need SameSite=None plus Secure over HTTPS, otherwise
     # browsers do not attach the session cookie to API/WebSocket requests.
     SESSION_COOKIE_SAMESITE = os.environ.get("SESSION_COOKIE_SAMESITE", "Lax")
     SESSION_COOKIE_SECURE = _env_bool("SESSION_COOKIE_SECURE", False)
-    REMEMBER_COOKIE_HTTPONLY = True
-    REMEMBER_COOKIE_SAMESITE = os.environ.get(
-        "REMEMBER_COOKIE_SAMESITE", SESSION_COOKIE_SAMESITE
-    )
-    REMEMBER_COOKIE_SECURE = _env_bool(
-        "REMEMBER_COOKIE_SECURE", SESSION_COOKIE_SECURE
-    )
-    # Long-lived remember cookies are a replay risk; 30 days is plenty.
-    REMEMBER_COOKIE_DURATION = timedelta(days=30)
 
-    MAX_CONTENT_LENGTH = 2 * 1024 * 1024  # 2 MiB, plenty for JSON payloads
-
-    # Application-specific limits (kept in one place for validation).
-    PASSWORD_MIN_LENGTH = 8
-    LOGIN_FAILURE_LIMIT = 10
-    LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60
-    REGISTER_LIMIT = 5
-    REGISTER_WINDOW_SECONDS = 60 * 60
-    JOIN_CODE_FAILURE_LIMIT = 30
-    JOIN_CODE_FAILURE_WINDOW_SECONDS = 15 * 60
+    # Question-bank file import (PDF / Excel): per-file size cap and optional
+    # temp directory.  The import endpoint only raises its body limit to
+    # BANK_IMPORT_MAX_BYTES; every other route keeps the default 2 MiB JSON cap.
+    BANK_IMPORT_MAX_BYTES = _env_int("BANK_IMPORT_MAX_BYTES", 10 * 1024 * 1024)
+    BANK_IMPORT_TEMP_DIR = os.environ.get("BANK_IMPORT_TEMP_DIR") or None
 
     # Set this to the number of trusted reverse proxies in front of the app
     # (for example 1 for nginx).  Zero disables X-Forwarded-* handling.
@@ -142,32 +127,11 @@ class Config:
     WS_MAX_CONNECTIONS_PER_USER = _env_int("WS_MAX_CONNECTIONS_PER_USER", 4)
     WS_MAX_CONNECTIONS_TOTAL = _env_int("WS_MAX_CONNECTIONS_TOTAL", 32)
 
-    # Timed competitions: the background ticker force-submits attempts and
-    # closes a room once its countdown has elapsed.  A short grace window lets
-    # a finish that was sent right at the deadline arrive and be scored with
-    # its full final payload.
-    COMPETITION_SCHEDULER_INTERVAL_SECONDS = float(
-        os.environ.get("COMPETITION_SCHEDULER_INTERVAL_SECONDS", "1")
-    )
-    COMPETITION_DEADLINE_GRACE_SECONDS = float(
-        os.environ.get("COMPETITION_DEADLINE_GRACE_SECONDS", "2")
-    )
-
-    # Anti-abuse quotas.
-    MAX_BANKS_PER_USER = 20
-    MAX_COMPETITIONS_PER_USER = 100
-    MAX_ACTIVE_SESSIONS = 10
-    MAX_SESSIONS_PER_USER = 5000
-    STALE_SESSION_HOURS = 24
-
     # The frontend is deployed independently.  List its full origin(s) here,
     # comma separated, e.g. "https://trainer.example.com".  These origins are
     # allowed for CORS (credentials included), mutating-request Origin checks
     # and WebSocket handshakes.
     FRONTEND_ORIGINS = _env_list("FRONTEND_ORIGINS")
-
-    # Simple-WebSocket protocol heartbeats detect dead competition sockets.
-    SOCK_SERVER_OPTIONS = {"ping_interval": 25}
 
     @staticmethod
     def init_app(app):

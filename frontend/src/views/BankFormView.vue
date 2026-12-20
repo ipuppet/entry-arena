@@ -13,6 +13,8 @@ const auth = useAuthStore()
 const MAX_COLUMNS = 12
 const MAX_HEADER_LENGTH = 20
 const MAX_CELL_LENGTH = 120
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+const UPLOAD_EXTENSIONS = ['pdf', 'xlsx', 'xlsm']
 
 const currentUuid = ref(route.params.uuid || '')
 const isNew = computed(() => !currentUuid.value)
@@ -24,11 +26,110 @@ const lockedMessage = ref('')
 const name = ref('')
 const description = ref('')
 const visibility = ref('private')
+const mode = ref('manual')
 const columns = ref([])
 const questionsText = ref('')
 const headerEls = []
 
+const uploadInput = ref(null)
+const uploadFile = ref(null)
+const uploadError = ref('')
+const uploadNotice = ref('')
+const uploading = ref(false)
+const isDragActive = ref(false)
+
 const charLength = (value) => Array.from(String(value ?? '')).length
+
+function formatFileSize(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${bytes} B`
+}
+
+function fileExtension(filename) {
+  const parts = String(filename || '').toLowerCase().split('.')
+  return parts.length > 1 ? parts.pop() : ''
+}
+
+function uploadFileError(file) {
+  if (!file) return '请选择要上传的文件'
+  if (charLength(file.name) > 255) return '文件名过长，请重命名后再上传'
+  if (!UPLOAD_EXTENSIONS.includes(fileExtension(file.name))) {
+    return '仅支持 PDF 或 Excel（.xlsx / .xlsm）文件'
+  }
+  if (file.size === 0) return '文件为空，请重新选择'
+  if (file.size > MAX_UPLOAD_BYTES) return '文件大小不能超过 10MB'
+  return ''
+}
+
+function setUploadFile(file) {
+  if (uploading.value) return
+  uploadNotice.value = ''
+  const error = uploadFileError(file)
+  if (error) {
+    uploadFile.value = null
+    uploadError.value = error
+    if (uploadInput.value) uploadInput.value.value = ''
+    return
+  }
+  uploadError.value = ''
+  uploadFile.value = file
+}
+
+function onFileChange(event) {
+  const file = event.target.files?.[0]
+  setUploadFile(file)
+  // Clear the native input so choosing the same file again still fires change.
+  event.target.value = ''
+}
+
+function chooseFile() {
+  if (uploading.value) return
+  uploadInput.value?.click()
+}
+
+function onDrop(event) {
+  isDragActive.value = false
+  const file = event.dataTransfer?.files?.[0]
+  if (file) setUploadFile(file)
+}
+
+function setMode(next) {
+  if (uploading.value) return
+  mode.value = next
+}
+
+async function parseUpload() {
+  if (uploading.value) return
+  const error = uploadFileError(uploadFile.value)
+  if (error) {
+    uploadError.value = error
+    return
+  }
+  uploading.value = true
+  uploadError.value = ''
+  uploadNotice.value = ''
+  try {
+    const formData = new FormData()
+    formData.append('file', uploadFile.value)
+    const { data } = await api.post('/banks/import', formData, {
+      timeout: 60000,
+      silent: true,
+    })
+    const parsedColumns = Array.isArray(data.columns) ? data.columns : []
+    const parsedQuestions = Array.isArray(data.questions) ? data.questions : []
+    columns.value = parsedColumns.map((col) => ({ key: col.key, header: col.header }))
+    questionsText.value = parsedQuestions
+      .map((q) => (q.values || []).join('\t'))
+      .join('\n')
+    uploadNotice.value = `已解析 ${data.row_count} 道题、${parsedColumns.length} 列（${data.format === 'pdf' ? 'PDF' : 'Excel'}），可在下方预览并修改后保存。`
+    notify('文件解析成功', 'success')
+  } catch (error) {
+    uploadError.value = error.apiMessage || '文件解析失败，请稍后重试'
+  } finally {
+    uploading.value = false
+  }
+}
 
 function setHeaderEl(index, el) {
   headerEls[index] = el
@@ -107,7 +208,7 @@ const validationMessage = computed(() => {
   return ''
 })
 
-const canSave = computed(() => !validationMessage.value && !submitting.value)
+const canSave = computed(() => !validationMessage.value && !submitting.value && !uploading.value)
 
 const questionLabel = computed(() => {
   if (columns.value.length === 0) return '题目（请先添加列）'
@@ -174,6 +275,7 @@ function handleQuestionsKeydown(event) {
 
 async function loadBank() {
   if (!currentUuid.value) return
+  mode.value = 'manual'
   isLoading.value = true
   try {
     const { data } = await api.get(`/banks/${currentUuid.value}`)
@@ -203,6 +305,7 @@ async function loadBank() {
 }
 
 async function save() {
+  if (uploading.value) return
   if (!canSave.value) {
     if (validationMessage.value) notify(validationMessage.value, 'error')
     return
@@ -259,6 +362,81 @@ onMounted(loadBank)
     </div>
 
     <div v-else class="card">
+      <div v-if="isNew" class="form-row">
+        <span class="form-label">新增方式 *</span>
+        <div class="mode-switch" role="tablist" aria-label="新增方式">
+          <button
+            type="button"
+            role="tab"
+            class="mode-option"
+            :class="{ active: mode === 'manual' }"
+            :aria-selected="mode === 'manual'"
+            :disabled="uploading"
+            @click="setMode('manual')"
+          >
+            <strong>手动输入</strong>
+            <span>直接填写列与题目文本</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mode-option"
+            :class="{ active: mode === 'upload' }"
+            :aria-selected="mode === 'upload'"
+            :disabled="uploading"
+            @click="setMode('upload')"
+          >
+            <strong>文件上传</strong>
+            <span>从 PDF 或 Excel 解析题目</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="mode === 'upload'" class="form-row">
+        <span class="form-label">上传文件 *</span>
+        <div
+          class="upload-box"
+          :class="{ dragging: isDragActive, 'has-file': !!uploadFile }"
+          @dragover.prevent="isDragActive = true"
+          @dragleave.prevent="isDragActive = false"
+          @drop.prevent="onDrop"
+        >
+          <input
+            ref="uploadInput"
+            class="upload-input"
+            type="file"
+            accept=".pdf,.xlsx,.xlsm,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12"
+            @change="onFileChange"
+          />
+          <template v-if="uploadFile">
+            <div class="upload-file">
+              <strong>{{ uploadFile.name }}</strong>
+              <span class="muted small">{{ formatFileSize(uploadFile.size) }}</span>
+            </div>
+          </template>
+          <p v-else class="upload-hint">拖拽文件到此处，或点击下方按钮选择文件</p>
+          <div class="upload-actions">
+            <button class="btn btn-sm" type="button" :disabled="uploading" @click="chooseFile">
+              {{ uploadFile ? '重新选择' : '选择文件' }}
+            </button>
+            <button
+              class="btn btn-sm btn-primary"
+              type="button"
+              :disabled="!uploadFile || uploading"
+              @click="parseUpload"
+            >
+              <span v-if="uploading" class="spinner"></span>{{ uploading ? '解析中…' : '解析文件' }}
+            </button>
+          </div>
+        </div>
+        <div class="form-hint">
+          支持 PDF 与 Excel（.xlsx / .xlsm），单个文件不超过 10MB。文件仅用于本次解析，解析完成后服务器会立即删除，不会保存。
+          Excel 读取第一个有数据的工作表（首行为表头）；PDF 按固定表格模板解析。
+        </div>
+        <div v-if="uploadError" class="form-error">{{ uploadError }}</div>
+        <div v-if="uploadNotice" class="upload-notice">{{ uploadNotice }}</div>
+      </div>
+
       <div class="form-row">
         <label class="form-label" for="bank-name">题库名称 *</label>
         <input id="bank-name" v-model="name" class="input" maxlength="64" placeholder="例如：柜面数字基础练习" />
@@ -374,6 +552,98 @@ onMounted(loadBank)
 </template>
 
 <style scoped>
+.mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-width: 560px;
+}
+
+.mode-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.mode-option span {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.mode-option.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.mode-option:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.upload-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 22px 16px;
+  border: 1.5px dashed var(--border);
+  border-radius: 10px;
+  background: #fbfcfe;
+  text-align: center;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.upload-box.dragging {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.upload-box.has-file {
+  border-style: solid;
+}
+
+.upload-input {
+  display: none;
+}
+
+.upload-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.upload-file {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  word-break: break-all;
+}
+
+.upload-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.upload-notice {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-size: 0.88rem;
+}
+
 .column-editor {
   border: 1px solid var(--border);
   border-radius: 10px;

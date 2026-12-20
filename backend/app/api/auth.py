@@ -16,9 +16,10 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from app.extensions import db
 from app.models.user import User
-from app.rate_limit import limiter_from_app
-from app.realtime import revoke_user_sockets
-from app.utils import USERNAME_RE, ApiError, clean_password, clean_text, json_body
+from app.infra.rate_limit import limiter_from_app, reserve_or_raise
+from app.infra.realtime import revoke_user_sockets
+from app.utils import USERNAME_RE, clean_password, clean_text, json_body
+from app.errors import ApiError
 
 bp = Blueprint("auth", __name__, url_prefix="/auth")
 
@@ -33,23 +34,12 @@ def _client_ip() -> str:
     return request.remote_addr or "unknown"
 
 
-def _reserve_limit(key: str, limit_key: str, window_key: str):
-    """Atomically reserve one attempt; keep the reservation until success."""
-    limiter = limiter_from_app(current_app._get_current_object())
-    limit = current_app.config.get(limit_key, 0)
-    window = current_app.config.get(window_key, 0)
-    allowed, retry_after, token = limiter.try_reserve(key, limit, window)
-    if not allowed:
-        raise ApiError(
-            "RATE_LIMITED", "操作过于频繁，请稍后再试", 429, retry_after=retry_after
-        )
-    return limiter, token
-
-
 @bp.post("/register")
 def register():
     ip = _client_ip()
-    _reserve_limit(f"register:{ip}", "REGISTER_LIMIT", "REGISTER_WINDOW_SECONDS")
+    reserve_or_raise(
+        f"register:{ip}", "REGISTER_LIMIT", "REGISTER_WINDOW_SECONDS"
+    )
     data = json_body()
     raw_username = data.get("username")
     if not isinstance(raw_username, str) or not USERNAME_RE.fullmatch(
@@ -91,8 +81,8 @@ def login():
     fail_key = f"login:{ip}:{username}"
     ip_key = f"login-ip:{ip}"
     limiter = limiter_from_app(current_app._get_current_object())
-    ip_limit = current_app.config.get("LOGIN_FAILURE_LIMIT", 0)
-    ip_window = current_app.config.get("LOGIN_FAILURE_WINDOW_SECONDS", 0)
+    ip_limit = current_app.config["LOGIN_FAILURE_LIMIT"]
+    ip_window = current_app.config["LOGIN_FAILURE_WINDOW_SECONDS"]
     ip_allowed, ip_retry, ip_token = limiter.try_reserve(ip_key, ip_limit, ip_window)
     if not ip_allowed:
         raise ApiError(
@@ -199,7 +189,7 @@ def update_preferences():
 def change_password():
     user = current_user._get_current_object()
     limit_key = f"change-password:{user.id}"
-    limiter, token = _reserve_limit(
+    limiter, token = reserve_or_raise(
         limit_key, "LOGIN_FAILURE_LIMIT", "LOGIN_FAILURE_WINDOW_SECONDS"
     )
     data = json_body()

@@ -105,9 +105,6 @@ class Competition(db.Model):
             "show_error_hints": self.show_error_hints,
             "allow_answer_revision": self.allow_answer_revision,
             "countdown_seconds": self.countdown_seconds or 0,
-            # Countdowns are per participant.  There is deliberately no
-            # room-wide deadline; each attempt's session carries its own.
-            "deadline_at": None,
             "columns": [dict(column) for column in (self.columns or [])],
             "bank_uuid": self.bank.uuid if self.bank else None,
             "bank_name": self.bank_name,

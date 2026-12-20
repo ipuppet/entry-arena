@@ -20,7 +20,12 @@ function storageKey(uuid) {
 
 function readCache(uuid) {
   try {
-    return JSON.parse(localStorage.getItem(storageKey(uuid)) || 'null')
+    const raw = JSON.parse(localStorage.getItem(storageKey(uuid)) || 'null')
+    if (!raw || raw.version !== CACHE_VERSION) {
+      if (raw) removeCache(uuid)
+      return null
+    }
+    return raw
   } catch {
     return null
   }
@@ -46,8 +51,7 @@ function normalizeColumns(columns) {
 }
 
 // elapsed_ms is an integer millisecond field on the API. performance.now()
-// returns a floating-point value, so round before storing/sending it; cached
-// values from older clients may also be fractional and must be normalized.
+// returns a floating-point value, so round before storing/sending it.
 function normalizeElapsedMs(value) {
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.max(0, Math.round(value))
@@ -55,8 +59,7 @@ function normalizeElapsedMs(value) {
 }
 
 function normalizeEntry(a) {
-  // Server answers use snake_case; cached local entries use camelCase. Accept
-  // both so pre-v3 caches still resume.
+  // Server answers use snake_case; cached local entries use camelCase.
   const inputValues = a.inputValues ?? a.input_values
   const fieldsCorrect = a.fieldsCorrect ?? a.fields_correct
   return {
@@ -70,7 +73,7 @@ function normalizeDraft(raw, questions, columns) {
   if (!raw || typeof raw !== 'object') return null
   const seq = Number(raw.seq)
   if (!questions.some((q) => q.seq === seq)) return null
-  const values = raw.inputValues ?? raw.input_values
+  const values = raw.inputValues
   if (!Array.isArray(values)) return null
   return {
     seq,
@@ -292,7 +295,6 @@ export const usePracticeStore = defineStore('practice', {
       return data.session.uuid
     },
     _applyCachedProgressToServerSession(session, raw) {
-      // Entries are always restored (including caches written before version 2).
       if (raw && raw.entries && typeof raw.entries === 'object') {
         for (const [seq, entry] of Object.entries(raw.entries)) {
           if (this.questions.some((q) => q.seq === Number(seq))) {
@@ -300,15 +302,14 @@ export const usePracticeStore = defineStore('practice', {
           }
         }
       }
-      const hasCurrentCache = raw && (raw.version === CACHE_VERSION || raw.version === 2)
-      const rawDraft = hasCurrentCache ? normalizeDraft(raw.draft, this.questions, this.columns) : null
-      const rawCompleted = hasCurrentCache && Number.isFinite(raw.completedElapsedMs)
+      const rawDraft = raw ? normalizeDraft(raw.draft, this.questions, this.columns) : null
+      const rawCompleted = raw && Number.isFinite(raw.completedElapsedMs)
         ? Math.max(0, Math.round(raw.completedElapsedMs))
         : null
       this.isTimingReady = Boolean(session.timing_started_at)
       this.completedElapsedMs = this.isTimingReady ? rawCompleted : null
       this.isFinishPending = Boolean(
-        this.isTimingReady && this.completedElapsedMs !== null && (raw?.isFinishPending ?? raw?.finishPending)
+        this.isTimingReady && this.completedElapsedMs !== null && raw?.isFinishPending
       )
       this.draft = this.isFinishPending ? null : rawDraft
       if (this.isTimingReady) {
@@ -321,7 +322,7 @@ export const usePracticeStore = defineStore('practice', {
         : 0
       const serverHash = session.checkpoint_hash || ''
       this.checkpoint = { seq: serverSeq, hash: serverHash }
-      const candidate = hasCurrentCache && validOutbox(raw.outbox) ? raw.outbox : null
+      const candidate = raw && validOutbox(raw.outbox) ? raw.outbox : null
       // If the server already accepted the outbox payload but its ack was lost,
       // the outbox seq equals the server head. Resending it is idempotent and
       // returns the same receipt. If the server is one behind, it is still the
@@ -334,13 +335,11 @@ export const usePracticeStore = defineStore('practice', {
       this.outbox = keepOutbox ? candidate : null
       if (!this.outbox && !this.isFinishPending) {
         this.isCheckpointDirty =
-          Boolean(hasCurrentCache && (raw.isCheckpointDirty ?? raw.checkpointDirty)) ||
+          Boolean(raw?.isCheckpointDirty) ||
           this.answeredRows > 0 ||
           this.draft !== null
       } else {
-        this.isCheckpointDirty = Boolean(
-          hasCurrentCache && (raw.isCheckpointDirty ?? raw.checkpointDirty)
-        )
+        this.isCheckpointDirty = Boolean(raw?.isCheckpointDirty)
       }
     },
     _restoreOfflineCache(uuid) {
@@ -368,13 +367,13 @@ export const usePracticeStore = defineStore('practice', {
       }
       this.editingSeq = null
       this.result = null
-      this.isTimingReady = Boolean(raw.isTimingReady ?? raw.timingReady)
+      this.isTimingReady = Boolean(raw.isTimingReady)
       const rawCompleted = Number.isFinite(raw.completedElapsedMs)
         ? Math.max(0, Math.round(raw.completedElapsedMs))
         : null
       this.completedElapsedMs = this.isTimingReady ? rawCompleted : null
       this.isFinishPending = Boolean(
-        this.isTimingReady && this.completedElapsedMs !== null && (raw?.isFinishPending ?? raw?.finishPending)
+        this.isTimingReady && this.completedElapsedMs !== null && raw.isFinishPending
       )
       this.draft = this.isFinishPending
         ? null
@@ -383,10 +382,10 @@ export const usePracticeStore = defineStore('practice', {
         seq: Number.isInteger(raw.checkpoint?.seq) ? raw.checkpoint.seq : 0,
         hash: typeof raw.checkpoint?.hash === 'string' ? raw.checkpoint.hash : '',
       }
-      this.outbox = (raw.version === CACHE_VERSION || raw.version === 2) && validOutbox(raw.outbox)
+      this.outbox = validOutbox(raw.outbox)
         ? raw.outbox
         : null
-      this.isCheckpointDirty = Boolean(raw.isCheckpointDirty ?? raw.checkpointDirty)
+      this.isCheckpointDirty = Boolean(raw.isCheckpointDirty)
       if (this.isTimingReady) {
         if (this.completedElapsedMs === null) {
           // No server round trip while offline: continue from the cached local

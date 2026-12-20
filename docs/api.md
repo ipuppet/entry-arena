@@ -345,7 +345,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
   "join_code": "2GUA2KA7",
   "min_speed_cpm": 100, "min_accuracy": 0.5, "min_completion_rate": 0.8,
   "show_error_hints": null, "allow_answer_revision": null,
-  "countdown_seconds": 600, "deadline_at": null,
+  "countdown_seconds": 600,
   "columns": [ { "key": "col_9f2a1b3c", "header": "姓名" }, { "key": "col_7c8d9e0f", "header": "金额" } ],
   "bank_uuid": "…", "bank_name": "柜面业务录入",
   "participant_count": 2,
@@ -356,7 +356,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 }
 ```
 
-> 注意：`min_accuracy` 与 `min_completion_rate` 都是 0–1 的小数（`0.5` 表示 50%，`0.8` 表示 80%），前端以百分比输入后转换为小数提交。`visibility=public` 的比赛显示在列表且可直接加入；`visibility=private` 的比赛不在未参加者的列表中显示，但创建者、管理员及已加入的参赛者仍可见。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`；公开比赛只能直接加入，私有比赛必须提交邀请码加入。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。`countdown_seconds` 为 0 表示不限时，否则是 1–86400 的整数秒，是每位参赛者的限时；比赛对象顶层的 `deadline_at` 恒为 `null`（没有房级统一截止时间）。个人截止时间在 session 的嵌套 `competition.deadline_at` 中返回，等于该 session 的 `timing_started_at + countdown_seconds`（首次 `shown` 前为 `null`）。限时与其它设置一样仅在 `draft`/`open` 可改，开始后锁定；前端设置单位为分钟并换算为秒。
+> 注意：`min_accuracy` 与 `min_completion_rate` 都是 0–1 的小数（`0.5` 表示 50%，`0.8` 表示 80%），前端以百分比输入后转换为小数提交。`visibility=public` 的比赛显示在列表且可直接加入；`visibility=private` 的比赛不在未参加者的列表中显示，但创建者、管理员及已加入的参赛者仍可见。`join_code` 仅对比赛创建者和管理员返回真实值，其他用户的列表/详情中为 `null`；公开比赛只能直接加入，私有比赛必须提交邀请码加入。`show_error_hints` 为 `null` 表示跟随各参赛者个人偏好，`true`/`false` 表示创建者强制开启/关闭比赛答题时的错误单元格提示，覆盖个人设置；`allow_answer_revision` 同样是三态，`null` 跟随个人，`true`/`false` 强制允许/禁止比赛答题时退回修改已提交的题目。`countdown_seconds` 为 0 表示不限时，否则是 1–86400 的整数秒，是每位参赛者的限时；比赛对象本身不含房级截止时间。个人截止时间在 session 的嵌套 `competition.deadline_at` 中返回，等于该 session 的 `timing_started_at + countdown_seconds`（首次 `shown` 前为 `null`）。限时与其它设置一样仅在 `draft`/`open` 可改，开始后锁定；前端设置单位为分钟并换算为秒。
 
 `my_participant`（未加入为 `null`）：
 

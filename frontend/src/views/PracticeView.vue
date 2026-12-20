@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { usePracticeStore } from '../stores/practice'
-import { useAuthStore } from '../stores/auth'
 import { notify } from '../notify'
 import ScoreSummary from '../components/ScoreSummary.vue'
 import ScoreFormula from '../components/ScoreFormula.vue'
@@ -19,7 +18,6 @@ import {
 const route = useRoute()
 const router = useRouter()
 const practice = usePracticeStore()
-const auth = useAuthStore()
 const { session, columns, questions, entries, result, isLoading } = storeToRefs(practice)
 
 // Typed inputs for the current row, ordered like the session's selected columns.
@@ -101,36 +99,10 @@ const liveSpeed = computed(() => {
 
 const hasCurrentInput = computed(() => currentValues.value.some((value) => value !== ''))
 
-// A competition setting (true/false) overrides the participant's personal
-// preference.  `null` or a non-competition session falls back to the user pref.
-const showErrorHints = computed(() => {
-  // The API resolves this for the session (competition override plus the
-  // user's personal preference at attempt start), so trust it first.
-  if (typeof session.value?.show_error_hints === 'boolean') {
-    return session.value.show_error_hints
-  }
-  const override = session.value?.competition?.show_error_hints
-  if (override !== null && override !== undefined) return !!override
-  if (auth.user && typeof auth.user.show_error_hints === 'boolean') {
-    return auth.user.show_error_hints
-  }
-  return true
-})
-
-// Whether a committed row may be reopened and edited.  The API resolves the
-// competition override and the participant's preference into an effective
-// boolean on the session; fall back to those sources for older cached data.
-const allowRevision = computed(() => {
-  if (typeof session.value?.allow_answer_revision === 'boolean') {
-    return session.value.allow_answer_revision
-  }
-  const override = session.value?.competition?.allow_answer_revision
-  if (override !== null && override !== undefined) return !!override
-  if (auth.user && typeof auth.user.allow_answer_revision === 'boolean') {
-    return auth.user.allow_answer_revision
-  }
-  return true
-})
+// The API resolves the competition override and the participant's personal
+// preference into effective booleans on the session.
+const showErrorHints = computed(() => session.value?.show_error_hints !== false)
+const allowRevision = computed(() => session.value?.allow_answer_revision !== false)
 
 // Once the last cell is committed (or the user confirms ending early) the
 // attempt is over: the clock stays frozen, editing is locked, and only

@@ -63,10 +63,6 @@ class User(UserMixin, db.Model):
         return self.role == ROLE_ADMIN
 
     @property
-    def is_reviewer(self) -> bool:
-        return self.role == ROLE_REVIEWER
-
-    @property
     def can_review(self) -> bool:
         """May review banks and designate/remove competition sets."""
         return self.role in (ROLE_ADMIN, ROLE_REVIEWER)

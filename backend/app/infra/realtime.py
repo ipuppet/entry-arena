@@ -106,10 +106,6 @@ class CompetitionHub:
             subscription.revoke()
         return len(targets)
 
-    def subscriber_count(self, competition_uuid: str) -> int:
-        with self._lock:
-            return len(self._rooms.get(str(competition_uuid), ()))
-
     @property
     def total_subscribers(self) -> int:
         with self._lock:

@@ -62,7 +62,7 @@ def test_countdown_setting_validation_and_per_attempt_deadline_metadata(app, mak
     comp = response.get_json()["competition"]
     comp_uuid = comp["uuid"]
     assert comp["countdown_seconds"] == 120
-    assert comp["deadline_at"] is None
+    assert "deadline_at" not in comp
 
     response = alice.put(
         f"/api/competitions/{comp_uuid}", json={"countdown_seconds": 90}
@@ -77,7 +77,7 @@ def test_countdown_setting_validation_and_per_attempt_deadline_metadata(app, mak
     assert started["status"] == "running"
     assert started["started_at"] is not None
     # Starting the room does not consume any participant's answering time.
-    assert started["deadline_at"] is None
+    assert "deadline_at" not in started
 
     # The countdown is locked once the room starts, like every other setting.
     locked = alice.put(
@@ -108,7 +108,7 @@ def test_countdown_setting_validation_and_per_attempt_deadline_metadata(app, mak
         "/api/competitions", json={"title": "不限时", "bank_uuid": bank["uuid"]}
     ).get_json()["competition"]
     assert untimed["countdown_seconds"] == 0
-    assert untimed["deadline_at"] is None
+    assert "deadline_at" not in untimed
     assert alice.post(f"/api/competitions/{untimed['uuid']}/publish").status_code == 200
     assert alice.post(f"/api/competitions/{untimed['uuid']}/join").status_code == 200
     assert alice.post(f"/api/competitions/{untimed['uuid']}/start").status_code == 200
@@ -376,7 +376,7 @@ def test_finish_within_grace_is_capped_at_the_attempts_own_countdown(app, make_u
     competition = bob.get(f"/api/competitions/{comp_uuid}").get_json()["competition"]
     assert competition["status"] == "finished"
     assert competition["finished_at"] is not None
-    assert competition["deadline_at"] is None
+    assert "deadline_at" not in competition
     with app.app_context():
         assert competition_service.enforce_due_competitions(
             now=attempt_deadline + timedelta(seconds=3)

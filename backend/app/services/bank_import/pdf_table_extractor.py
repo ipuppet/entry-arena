@@ -55,7 +55,7 @@ def _get_y_bounds(page):
     return sorted(set(bounds))
 
 
-def _find_cell(cells, x0, x1):
+def _find_cell(x0, x1):
     """根据文字中心点确定所属列。"""
     center = (x0 + x1) / 2
 
@@ -106,7 +106,7 @@ def _extract_page(page):
     for word in page.get_text("words"):
         x0, y0, x1, y1, text = word[:5]
 
-        col = _find_cell(cells, x0, x1)
+        col = _find_cell(x0, x1)
         if col is None:
             continue
 

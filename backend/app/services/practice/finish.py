@@ -32,17 +32,17 @@ def finish_session(session: AnswerSession, user: User, data: dict) -> AnswerSess
     # sessions use the practice lock so the single-finish invariant holds.
     # Never acquire competition lock while holding the practice lock.
     if session.competition_id is not None:
-        from app.services import competition
+        from app.services import competition as competition_service
 
-        with competition.competition_guard():
+        with competition_service.competition_guard():
             _refresh_session_or_404(session)
-            competition = db.session.get(Competition, session.competition_id)
-            if competition is not None:
-                competition.enforce_competition_deadline_locked(competition)
+            comp = db.session.get(Competition, session.competition_id)
+            if comp is not None:
+                competition_service.enforce_competition_deadline_locked(comp)
                 _refresh_session_or_404(session)
             finished = _finish_session_locked(session, user, data)
-            if competition is not None:
-                competition.finish_if_all_done_locked(competition)
+            if comp is not None:
+                competition_service.finish_if_all_done_locked(comp)
             return finished
     with _PRACTICE_LOCK:
         _refresh_session_or_404(session)

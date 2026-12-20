@@ -99,7 +99,7 @@ export const ERROR_HINT_OPTIONS = [
 export const ANSWER_REVISION_OPTIONS = [
   { value: 'inherit', label: '跟随参赛者个人偏好（默认）' },
   { value: 'true', label: '允许退回修改（覆盖个人设置）' },
-  { value: 'false', label: '提交后不可修改（覆盖个人设置）' },
+  { value: 'false', label: '不允许退回修改（覆盖个人设置）' },
 ]
 
 export function errorHintLabel(value) {
@@ -109,7 +109,7 @@ export function errorHintLabel(value) {
 
 export function answerRevisionLabel(value) {
   if (value === null || value === undefined) return '跟随个人偏好'
-  return value ? '允许退回修改' : '提交后不可修改'
+  return value ? '允许退回修改' : '不允许退回修改'
 }
 
 /** Format a number of seconds as "N 分钟" or "N 秒". */

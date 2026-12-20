@@ -79,13 +79,13 @@ const routes = [
     path: '/admin/reviews',
     name: 'admin-reviews',
     component: () => import('../views/admin/AdminReviewsView.vue'),
-    meta: { admin: true },
+    meta: { reviewer: true },
   },
   {
     path: '/admin/reviews/:uuid',
     name: 'admin-review-detail',
     component: () => import('../views/admin/AdminReviewDetailView.vue'),
-    meta: { admin: true },
+    meta: { reviewer: true },
   },
   {
     path: '/admin/users',
@@ -97,7 +97,7 @@ const routes = [
     path: '/admin/sets',
     name: 'admin-competition-sets',
     component: () => import('../views/admin/AdminSetsView.vue'),
-    meta: { admin: true },
+    meta: { reviewer: true },
   },
   {
     path: '/admin/audit',
@@ -128,6 +128,10 @@ router.beforeEach(async (to) => {
   }
   if (to.meta.admin && !auth.isAdmin) {
     notify('需要管理员权限', 'error')
+    return { name: 'home' }
+  }
+  if (to.meta.reviewer && !auth.canReview) {
+    notify('需要审核员或管理员权限', 'error')
     return { name: 'home' }
   }
   return true

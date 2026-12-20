@@ -9,6 +9,8 @@ export const useAuthStore = defineStore('auth', {
   getters: {
     isAuthenticated: (state) => !!state.user,
     isAdmin: (state) => state.user?.role === 'admin',
+    isReviewer: (state) => state.user?.role === 'reviewer',
+    canReview: (state) => ['admin', 'reviewer'].includes(state.user?.role),
   },
   actions: {
     /** Called once by the router guard; restores the session from the Cookie. */

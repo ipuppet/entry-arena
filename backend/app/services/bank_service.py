@@ -377,14 +377,14 @@ def withdraw_bank(bank: QuestionBank, user: User) -> QuestionBank:
 
 
 @_bank_serialized
-def set_competition_set(bank: QuestionBank, admin: User, value) -> QuestionBank:
-    """Admin-only: mark/unmark an approved public bank as a competition set."""
+def set_competition_set(bank: QuestionBank, reviewer: User, value) -> QuestionBank:
+    """Reviewer/admin: mark/unmark an approved public bank as a competition set."""
     from app.services.competition_service import competition_guard
 
     with competition_guard():
         db.session.refresh(bank)
-        if not admin.is_admin:
-            raise ApiError("FORBIDDEN", "需要管理员权限", 403)
+        if not reviewer.can_review:
+            raise ApiError("FORBIDDEN", "需要审核员或管理员权限", 403)
         if not isinstance(value, bool):
             raise ApiError("VALIDATION_ERROR", "is_competition_set 必须是布尔值", 400)
         if value and not is_available(bank):
@@ -398,7 +398,7 @@ def set_competition_set(bank: QuestionBank, admin: User, value) -> QuestionBank:
         bank.is_competition_set = value
         bank.updated_at = utcnow()
         audit_service.record(
-            admin,
+            reviewer,
             "competition_set.update",
             "bank",
             bank.uuid,
@@ -409,9 +409,9 @@ def set_competition_set(bank: QuestionBank, admin: User, value) -> QuestionBank:
 
 
 @_bank_serialized
-def review_bank(bank: QuestionBank, admin: User, action, reason=None) -> QuestionBank:
-    if not admin.is_admin:
-        raise ApiError("FORBIDDEN", "需要管理员权限", 403)
+def review_bank(bank: QuestionBank, reviewer: User, action, reason=None) -> QuestionBank:
+    if not reviewer.can_review:
+        raise ApiError("FORBIDDEN", "需要审核员或管理员权限", 403)
     if bank.status != "pending":
         raise ApiError("INVALID_STATUS", "只有待审核的题库可以审核", 409)
     if action not in ("approve", "reject"):
@@ -427,11 +427,11 @@ def review_bank(bank: QuestionBank, admin: User, action, reason=None) -> Questio
     else:
         bank.status = "approved"
         bank.reject_reason = None
-    bank.reviewed_by = admin.id
+    bank.reviewed_by = reviewer.id
     bank.reviewed_at = utcnow()
     bank.updated_at = utcnow()
     audit_service.record(
-        admin,
+        reviewer,
         "bank.review",
         "bank",
         bank.uuid,

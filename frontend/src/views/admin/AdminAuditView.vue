@@ -53,7 +53,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>管理日志</h1>
-        <p>记录管理员对用户、题库审核和比赛套题的关键操作，按时间倒序展示。</p>
+        <p>记录管理员、审核员对用户、题库审核和比赛套题的关键操作，按时间倒序展示。</p>
       </div>
       <div class="actions">
         <select v-model="action" class="select" style="width: 210px" @change="applyFilter">

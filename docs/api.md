@@ -420,9 +420,12 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ---
 
-## 5. 管理员
+## 5. 管理员与审核员
 
-以下接口均需 `role=admin`，否则 `403 FORBIDDEN`。
+用户角色分三种：`user`（普通用户）、`reviewer`（审核员）、`admin`（管理员）。
+
+- 题库审核接口（`GET /api/admin/banks`、`GET /api/admin/banks/{uuid}`、`POST /api/admin/banks/{uuid}/review`、`PATCH /api/admin/banks/{uuid}/competition-set`）需 `role=admin` 或 `role=reviewer`，否则 `403 FORBIDDEN`。
+- 用户管理接口（`/api/admin/users*`）与管理日志接口（`/api/admin/audit-logs`）仅 `role=admin` 可访问，审核员 `403 FORBIDDEN`。
 
 ### GET `/api/admin/banks?status=&page=&page_size=`
 
@@ -445,7 +448,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### PATCH `/api/admin/banks/{uuid}/competition-set`
 
-管理员指定/取消比赛套题：
+管理员或审核员指定/取消比赛套题：
 
 ```json
 { "is_competition_set": true }
@@ -462,10 +465,10 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 ### PATCH `/api/admin/users/{uuid}`
 
 ```json
-{ "role": "admin", "is_active": true }
+{ "role": "reviewer", "is_active": true }
 ```
 
-字段均可选但至少一个。不能修改当前登录管理员自己的角色或禁用自己（`409 SELF_MODIFICATION`）；至少保留一名可用管理员。
+字段均可选但至少一个；`role` 只能是 `user`、`reviewer` 或 `admin`。不能修改当前登录管理员自己的角色或禁用自己（`409 SELF_MODIFICATION`）；至少保留一名可用管理员（审核员不计入管理员人数）。
 
 ### POST `/api/admin/users/{uuid}/reset-password`
 

@@ -177,7 +177,7 @@ def _find_bank_by_uuid(uuid):
 
 def _require_eligible_set(bank) -> QuestionBank:
     if bank is None or not bank.is_competition_set or not bank_service.is_available(bank):
-        raise ApiError("BANK_NOT_AVAILABLE", "所选套题不可用或未被管理员指定为比赛套题", 409)
+        raise ApiError("BANK_NOT_AVAILABLE", "所选套题不可用或未被审核员/管理员指定为比赛套题", 409)
     return bank
 
 

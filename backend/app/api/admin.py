@@ -10,7 +10,7 @@ from flask_login import current_user, login_required
 from sqlalchemy import func, or_, select
 
 from app.extensions import db
-from app.models.user import User
+from app.models.user import ROLES, User
 from app.rate_limit import limiter_from_app
 from app.realtime import revoke_user_sockets
 from app.services import audit_service, bank_service
@@ -42,13 +42,25 @@ def admin_required(func):
     return wrapper
 
 
+def reviewer_required(func):
+    """Allow administrators and reviewers (bank review / competition sets)."""
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        if not current_user.is_authenticated or not current_user.can_review:
+            raise ApiError("FORBIDDEN", "需要审核员或管理员权限", 403)
+        return func(*args, **kwargs)
+
+    return wrapper
+
+
 # ---------------------------------------------------------------------------
 # Bank review
 # ---------------------------------------------------------------------------
 
 @bp.get("/banks")
 @login_required
-@admin_required
+@reviewer_required
 def list_banks():
     status = request.args.get("status")
     page, page_size = parse_pagination()
@@ -57,7 +69,7 @@ def list_banks():
 
 @bp.get("/banks/<uuid>")
 @login_required
-@admin_required
+@reviewer_required
 def get_bank(uuid: str):
     bank = bank_service.find_bank_by_uuid(uuid)
     if bank is None:
@@ -73,7 +85,7 @@ def get_bank(uuid: str):
 
 @bp.post("/banks/<uuid>/review")
 @login_required
-@admin_required
+@reviewer_required
 def review_bank(uuid: str):
     bank = bank_service.find_bank_by_uuid(uuid)
     if bank is None:
@@ -85,9 +97,9 @@ def review_bank(uuid: str):
 
 @bp.patch("/banks/<uuid>/competition-set")
 @login_required
-@admin_required
+@reviewer_required
 def set_competition_set(uuid: str):
-    """Admin designates/unmarks an approved public bank as a competition set."""
+    """A reviewer or admin designates/unmarks an approved public bank as a competition set."""
     bank = bank_service.find_bank_by_uuid(uuid)
     if bank is None:
         raise ApiError("BANK_NOT_FOUND", "题库不存在", 404)
@@ -141,8 +153,8 @@ def update_user(uuid: str):
         raise ApiError("VALIDATION_ERROR", "没有可修改的字段", 400)
 
     new_role = data.get("role", user.role)
-    if new_role not in ("user", "admin"):
-        raise ApiError("VALIDATION_ERROR", "role 只能是 user 或 admin", 400)
+    if new_role not in ROLES:
+        raise ApiError("VALIDATION_ERROR", "role 只能是 user、reviewer 或 admin", 400)
     new_active = data.get("is_active", user.is_active)
     if not isinstance(new_active, bool):
         raise ApiError("VALIDATION_ERROR", "is_active 必须是布尔值", 400)

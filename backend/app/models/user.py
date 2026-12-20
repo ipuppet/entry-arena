@@ -10,6 +10,11 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from app.extensions import db
 from app.utils import to_iso, utcnow
 
+ROLE_USER = "user"
+ROLE_REVIEWER = "reviewer"
+ROLE_ADMIN = "admin"
+ROLES = (ROLE_USER, ROLE_REVIEWER, ROLE_ADMIN)
+
 
 class User(UserMixin, db.Model):
     __tablename__ = "users"
@@ -55,7 +60,16 @@ class User(UserMixin, db.Model):
 
     @property
     def is_admin(self) -> bool:
-        return self.role == "admin"
+        return self.role == ROLE_ADMIN
+
+    @property
+    def is_reviewer(self) -> bool:
+        return self.role == ROLE_REVIEWER
+
+    @property
+    def can_review(self) -> bool:
+        """May review banks and designate/remove competition sets."""
+        return self.role in (ROLE_ADMIN, ROLE_REVIEWER)
 
     def to_dict(self) -> dict:
         return {

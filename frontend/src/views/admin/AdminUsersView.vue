@@ -42,7 +42,7 @@ async function changeRole(user, event) {
   busyUuid.value = user.uuid
   try {
     await api.patch(`/admin/users/${user.uuid}`, { role })
-    notify(`已将 ${user.nickname} 的角色调整为${role === 'admin' ? '管理员' : '普通用户'}`, 'success')
+    notify(`已将 ${user.nickname} 的角色调整为${ROLE_LABELS[role] || role}`, 'success')
     await load()
   } catch {
     event.target.value = user.role
@@ -100,6 +100,12 @@ function isSelf(user) {
   return user.uuid === auth.user?.uuid
 }
 
+const ROLE_LABELS = {
+  user: '普通用户',
+  reviewer: '审核员',
+  admin: '管理员',
+}
+
 function openResetPassword(user) {
   if (busyUuid.value) return
   resetTarget.value = user
@@ -145,7 +151,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>用户管理</h1>
-        <p>查看全部用户，启用 / 禁用账号、调整角色、重置密码或清除登录限流等受控状态。不能禁用或降级当前登录的管理员账号。</p>
+        <p>查看全部用户，启用 / 禁用账号、调整角色（普通用户 / 审核员 / 管理员）、重置密码或清除登录限流等受控状态。不能禁用或降级当前登录的管理员账号。</p>
       </div>
       <div class="actions">
         <input
@@ -192,6 +198,7 @@ onMounted(load)
                   @change="changeRole(user, $event)"
                 >
                   <option value="user">普通用户</option>
+                  <option value="reviewer">审核员</option>
                   <option value="admin">管理员</option>
                 </select>
               </td>

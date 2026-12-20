@@ -27,9 +27,11 @@ async function handleLogout() {
           <RouterLink to="/competitions" active-class="active">比赛</RouterLink>
           <RouterLink to="/history" active-class="active">历史</RouterLink>
           <RouterLink to="/scoring" active-class="active">计分说明</RouterLink>
-          <template v-if="auth.isAdmin">
+          <template v-if="auth.canReview">
             <RouterLink to="/admin/reviews" active-class="active">审核</RouterLink>
             <RouterLink to="/admin/sets" active-class="active">套题</RouterLink>
+          </template>
+          <template v-if="auth.isAdmin">
             <RouterLink to="/admin/users" active-class="active">用户</RouterLink>
             <RouterLink to="/admin/audit" active-class="active">日志</RouterLink>
           </template>
@@ -38,6 +40,7 @@ async function handleLogout() {
           <RouterLink class="user-meta user-profile-link" to="/profile" title="个人中心">
             {{ auth.user?.nickname }}
             <small v-if="auth.isAdmin" class="role-badge">管理员</small>
+            <small v-else-if="auth.isReviewer" class="role-badge">审核员</small>
           </RouterLink>
           <button class="btn btn-ghost btn-sm" type="button" @click="handleLogout">退出</button>
         </div>

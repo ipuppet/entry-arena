@@ -181,6 +181,41 @@ function columnLabel(index) {
   return String(columns.value[index]?.header ?? '').trim() || `第 ${index + 1} 列`
 }
 
+// Only pure numeric values with correctly grouped ASCII commas are treated as
+// thousands separators.  Addresses, prose, or malformed "1,23" stay untouched.
+const THOUSANDS_SEPARATOR_PATTERN = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/
+
+function hasThousandsSeparator(value) {
+  return THOUSANDS_SEPARATOR_PATTERN.test(String(value ?? '').trim())
+}
+
+const thousandsSeparatorCounts = computed(() =>
+  columns.value.map((_, colIndex) =>
+    rows.value.reduce(
+      (count, row) => count + (hasThousandsSeparator(row.values[colIndex]) ? 1 : 0),
+      0
+    )
+  )
+)
+
+function removeThousandsSeparators(index) {
+  const matches = rows.value.filter((row) => hasThousandsSeparator(row.values[index]))
+  if (matches.length === 0) return
+  if (
+    !window.confirm(
+      `将移除第 ${index + 1} 列「${columnLabel(index)}」中 ${
+        matches.length
+      } 个单元格的千分位逗号，仅处理如 1,234.56 的纯数字格式，其余内容保持不变。确定继续吗？`
+    )
+  ) {
+    return
+  }
+  matches.forEach((row) => {
+    row.values[index] = String(row.values[index] ?? '').replace(/,/g, '')
+  })
+  notify(`已移除第 ${index + 1} 列 ${matches.length} 个单元格的千分位逗号`, 'success')
+}
+
 const columnProblems = computed(() => {
   const emptyMessage =
     columns.value.length === 0
@@ -282,6 +317,9 @@ function focusCell(rowIndex, colIndex) {
     const el = gridScrollEl.value?.querySelector(`[data-cell="${rowIndex}:${colIndex}"]`)
     if (!el) return
     el.focus({ preventScroll: true })
+    if (el instanceof HTMLInputElement) {
+      el.setSelectionRange(el.value.length, el.value.length)
+    }
     el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
 }
@@ -381,22 +419,63 @@ function moveRow(index, offset) {
 }
 
 function handleCellKeydown(event, rowIndex, colIndex) {
-  if (event.key !== 'Enter' || event.isComposing) return
+  if (event.isComposing) return
   if (event.ctrlKey || event.metaKey || event.altKey) return
-  event.preventDefault()
-  const targetRow = rowIndex + (event.shiftKey ? -1 : 1)
-  if (targetRow >= 0 && targetRow < rows.value.length) {
-    focusCell(targetRow, colIndex)
+  const columnCount = columns.value.length
+
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    if (event.shiftKey) {
+      if (rowIndex > 0) focusCell(rowIndex - 1, 0)
+      return
+    }
+    if (rowIndex < rows.value.length - 1) {
+      focusCell(rowIndex + 1, 0)
+      return
+    }
+    // Enter on the last populated row adds a new row and starts at its first column.
+    if (rows.value.length < MAX_ROWS && rowHasContent(rows.value[rowIndex])) {
+      addRow(0)
+    }
     return
   }
-  // Enter on the last populated row adds a new row, keeping the column.
-  if (
-    !event.shiftKey &&
-    targetRow === rows.value.length &&
-    rows.value.length < MAX_ROWS &&
-    rowHasContent(rows.value[rowIndex])
-  ) {
-    addRow(colIndex)
+
+  if (event.shiftKey || columnCount === 0) return
+  if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    if (rowIndex > 0) focusCell(rowIndex - 1, colIndex)
+    return
+  }
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    if (rowIndex < rows.value.length - 1) focusCell(rowIndex + 1, colIndex)
+    return
+  }
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+
+  // Left/right keep their normal text-cursor behavior inside a cell and only
+  // move to the adjacent cell once the collapsed caret reaches the text edge.
+  const input = event.currentTarget
+  if (!(input instanceof HTMLInputElement)) return
+  if (input.selectionStart !== input.selectionEnd) return
+  if (event.key === 'ArrowLeft' && input.selectionStart === 0) {
+    if (colIndex > 0) {
+      event.preventDefault()
+      focusCell(rowIndex, colIndex - 1)
+    } else if (rowIndex > 0) {
+      event.preventDefault()
+      focusCell(rowIndex - 1, columnCount - 1)
+    }
+    return
+  }
+  if (event.key === 'ArrowRight' && input.selectionStart === input.value.length) {
+    if (colIndex < columnCount - 1) {
+      event.preventDefault()
+      focusCell(rowIndex, colIndex + 1)
+    } else if (rowIndex < rows.value.length - 1) {
+      event.preventDefault()
+      focusCell(rowIndex + 1, 0)
+    }
   }
 }
 
@@ -631,7 +710,7 @@ onMounted(loadBank)
             · {{ importMeta.filename }} · {{ importMeta.format }} · 解析时 {{ importMeta.rowCount }} 道题 ×
             {{ importMeta.columnCount }} 列
           </span>
-          <span class="import-tip">已展开在下方，可逐格校对修改</span>
+          <span class="import-tip">已展开在下方，可逐格校对修改；含千分位的列可在表头一键移除逗号</span>
         </div>
 
         <div ref="gridScrollEl" class="grid-scroll">
@@ -647,27 +726,50 @@ onMounted(loadBank)
                 <th v-for="(col, index) in columns" :key="index" class="grid-head-cell" scope="col">
                   <div class="head-meta">
                     <span>第 {{ index + 1 }} 列</span>
-                    <button
-                      type="button"
-                      class="header-remove"
-                      :disabled="columns.length <= 1"
-                      :title="columns.length <= 1 ? '至少保留 1 列' : '删除该列'"
-                      :aria-label="`删除第 ${index + 1} 列`"
-                      @click="removeColumn(index)"
-                    >
-                      <svg
-                        width="12"
-                        height="12"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.8"
-                        stroke-linecap="round"
-                        aria-hidden="true"
+                    <span class="head-tools">
+                      <button
+                        v-if="
+                          mode === 'upload' &&
+                          importMeta &&
+                          thousandsSeparatorCounts[index] > 0
+                        "
+                        type="button"
+                        class="header-clean"
+                        :title="`移除第 ${index + 1} 列中 ${
+                          thousandsSeparatorCounts[index]
+                        } 个单元格的千分位逗号`"
+                        :aria-label="`移除第 ${index + 1} 列千分位逗号，共 ${
+                          thousandsSeparatorCounts[index]
+                        } 个单元格`"
+                        @click="removeThousandsSeparators(index)"
                       >
-                        <path d="M4 4l8 8M12 4l-8 8" />
-                      </svg>
-                    </button>
+                        移除千分位
+                        <span class="header-clean-count">{{
+                          thousandsSeparatorCounts[index]
+                        }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="header-remove"
+                        :disabled="columns.length <= 1"
+                        :title="columns.length <= 1 ? '至少保留 1 列' : '删除该列'"
+                        :aria-label="`删除第 ${index + 1} 列`"
+                        @click="removeColumn(index)"
+                      >
+                        <svg
+                          width="12"
+                          height="12"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.8"
+                          stroke-linecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M4 4l8 8M12 4l-8 8" />
+                        </svg>
+                      </button>
+                    </span>
                   </div>
                   <input
                     :data-header="index"
@@ -805,7 +907,10 @@ onMounted(loadBank)
         </div>
 
         <div class="editor-footer">
-          <span class="form-hint">Enter 跳到下一行 · Shift+Enter 回到上一行 · 每格最多 {{ MAX_CELL_LENGTH }} 字</span>
+          <span class="form-hint">
+            Enter 下一行第一列 · Shift+Enter 上一行第一列 · ↑↓ 切换行 · ←→ 到文字边界时切换格 · 每格最多
+            {{ MAX_CELL_LENGTH }} 字
+          </span>
           <span class="form-hint">
             最多 {{ MAX_ROWS }} 道题、{{ MAX_COLUMNS }} 列；列顺序就是练习和比赛时从左到右的录入顺序。
           </span>
@@ -1101,6 +1206,57 @@ onMounted(loadBank)
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+.head-tools {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+}
+
+.header-clean {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid #f0d6a8;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #935500;
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.header-clean:hover {
+  border-color: #e7c281;
+  background: #ffedc7;
+  color: #7a4600;
+}
+
+.header-clean:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.header-clean-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: rgba(178, 106, 0, 0.14);
+  color: #8a4e00;
+  font-family: var(--numeric);
+  font-size: 0.64rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .header-remove {

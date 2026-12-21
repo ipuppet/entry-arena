@@ -11,6 +11,7 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const MAX_COLUMNS = 12
+const MAX_ROWS = 1000
 const MAX_HEADER_LENGTH = 20
 const MAX_CELL_LENGTH = 120
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -28,8 +29,12 @@ const description = ref('')
 const visibility = ref('private')
 const mode = ref('manual')
 const columns = ref([])
-const questionsText = ref('')
-const headerEls = []
+const rows = ref([])
+let nextRowId = 0
+
+const showValidation = ref(false)
+const editorEl = ref(null)
+const gridScrollEl = ref(null)
 
 const uploadInput = ref(null)
 const uploadFile = ref(null)
@@ -37,6 +42,7 @@ const uploadError = ref('')
 const uploadNotice = ref('')
 const uploading = ref(false)
 const isDragActive = ref(false)
+const importMeta = ref(null)
 
 const charLength = (value) => Array.from(String(value ?? '')).length
 
@@ -99,11 +105,42 @@ function setMode(next) {
   mode.value = next
 }
 
+function createRow(values = [], count = columns.value.length) {
+  const normalized = Array.from({ length: count }, (_, index) => String(values?.[index] ?? ''))
+  return { id: nextRowId++, values: normalized }
+}
+
+function rowHasContent(row) {
+  return row.values.some((value) => String(value ?? '').trim() !== '')
+}
+
+const hasEditorContent = computed(
+  () =>
+    rows.value.some((row) => rowHasContent(row)) ||
+    columns.value.some((col) => String(col.header ?? '').trim() !== '')
+)
+
+function initBlankEditor() {
+  // Start with a ready-to-fill table: two common columns and one empty row.
+  // The user can rename/remove them before filling anything in.
+  columns.value = [
+    { key: null, header: '' },
+    { key: null, header: '' },
+  ]
+  rows.value = [createRow([])]
+}
+
 async function parseUpload() {
   if (uploading.value) return
   const error = uploadFileError(uploadFile.value)
   if (error) {
     uploadError.value = error
+    return
+  }
+  if (
+    hasEditorContent.value &&
+    !window.confirm('解析文件会用导入结果覆盖下方表格中的列和题目，确定继续吗？')
+  ) {
     return
   }
   uploading.value = true
@@ -118,12 +155,21 @@ async function parseUpload() {
     })
     const parsedColumns = Array.isArray(data.columns) ? data.columns : []
     const parsedQuestions = Array.isArray(data.questions) ? data.questions : []
-    columns.value = parsedColumns.map((col) => ({ key: col.key, header: col.header }))
-    questionsText.value = parsedQuestions
-      .map((q) => (q.values || []).join('\t'))
-      .join('\n')
-    uploadNotice.value = `已解析 ${data.row_count} 道题、${parsedColumns.length} 列（${data.format === 'pdf' ? 'PDF' : 'Excel'}），可在下方预览并修改后保存。`
+    columns.value = parsedColumns.map((col) => ({ key: col.key ?? null, header: col.header }))
+    rows.value = parsedQuestions.map((question) => createRow(question.values || []))
+    importMeta.value = {
+      format: data.format === 'pdf' ? 'PDF' : 'Excel',
+      filename: uploadFile.value?.name || '已上传文件',
+      rowCount: parsedQuestions.length,
+      columnCount: parsedColumns.length,
+    }
+    showValidation.value = false
+    uploadNotice.value = `已解析 ${data.row_count} 道题、${parsedColumns.length} 列（${
+      data.format === 'pdf' ? 'PDF' : 'Excel'
+    }），已载入下方表格，可逐格校对修改后保存。`
     notify('文件解析成功', 'success')
+    await nextTick()
+    editorEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (error) {
     uploadError.value = error.apiMessage || '文件解析失败，请稍后重试'
   } finally {
@@ -131,95 +177,142 @@ async function parseUpload() {
   }
 }
 
-function setHeaderEl(index, el) {
-  headerEls[index] = el
+function columnLabel(index) {
+  return String(columns.value[index]?.header ?? '').trim() || `第 ${index + 1} 列`
 }
 
-const columnsError = computed(() => {
-  if (columns.value.length === 0) return '请至少添加 1 列'
-  if (columns.value.length > MAX_COLUMNS) return `最多 ${MAX_COLUMNS} 列`
-  const seen = new Set()
+const columnProblems = computed(() => {
+  const emptyMessage =
+    columns.value.length === 0
+      ? '请至少添加 1 列'
+      : columns.value.length > MAX_COLUMNS
+        ? `最多 ${MAX_COLUMNS} 列`
+        : ''
+  if (emptyMessage) return { message: emptyMessage, indices: new Set() }
+
+  const foldedCounts = new Map()
+  columns.value.forEach((col) => {
+    const header = String(col.header ?? '').trim()
+    if (!header) return
+    const folded = header.toLocaleLowerCase()
+    foldedCounts.set(folded, (foldedCounts.get(folded) || 0) + 1)
+  })
+
+  const indices = new Set()
   for (let index = 0; index < columns.value.length; index += 1) {
     const raw = columns.value[index].header
     const header = String(raw ?? '').trim()
-    if (!header) return `请填写第 ${index + 1} 列表头`
-    if (header.length > MAX_HEADER_LENGTH || /[\t\r\n]/.test(header)) {
-      return `第 ${index + 1} 列表头须为 1–${MAX_HEADER_LENGTH} 个字符，且不能包含 Tab 或换行`
+    if (!header) {
+      indices.add(index)
+      return { message: `请填写第 ${index + 1} 列表头`, indices }
     }
-    const folded = header.toLocaleLowerCase()
-    if (seen.has(folded)) return `表头「${header}」重复，请使用不同的列名`
-    seen.add(folded)
+    if (header.length > MAX_HEADER_LENGTH || /[\t\r\n]/.test(header)) {
+      indices.add(index)
+      return {
+        message: `第 ${index + 1} 列表头须为 1–${MAX_HEADER_LENGTH} 个字符，且不能包含 Tab 或换行`,
+        indices,
+      }
+    }
+    if ((foldedCounts.get(header.toLocaleLowerCase()) || 0) > 1) {
+      indices.add(index)
+      return { message: `表头「${header}」重复，请使用不同的列名`, indices }
+    }
   }
-  return ''
+  return { message: '', indices }
 })
 
-const parsed = computed(() => {
-  const rows = []
-  const invalid = []
-  const totalLines = questionsText.value
-    .split(/\r?\n/)
-    .filter((line) => line.trim() !== '').length
-  questionsText.value.split(/\r?\n/).forEach((rawLine, lineIndex) => {
-    if (rawLine.trim() === '') return
-    const cells = rawLine.split('\t').map((cell) => cell.trim())
-    const columnCount = columns.value.length
-    if (cells.length !== columnCount) {
-      invalid.push({
-        line: lineIndex + 1,
-        text: rawLine,
-        reason: `需要 ${columnCount} 列（用 Tab 分隔），当前 ${cells.length} 列`,
-      })
-      return
+const columnsError = computed(() => columnProblems.value.message)
+const invalidHeaders = computed(() => columnProblems.value.indices)
+
+const invalidCells = computed(() => {
+  const invalid = new Map()
+  const columnCount = columns.value.length
+  rows.value.forEach((row, rowIndex) => {
+    for (let colIndex = 0; colIndex < columnCount; colIndex += 1) {
+      const value = String(row.values[colIndex] ?? '').trim()
+      if (!value) {
+        invalid.set(`${rowIndex}:${colIndex}`, '不能为空')
+      } else if (charLength(value) > MAX_CELL_LENGTH) {
+        invalid.set(`${rowIndex}:${colIndex}`, `不能超过 ${MAX_CELL_LENGTH} 个字符`)
+      }
     }
-    const emptyIndex = cells.findIndex((cell) => cell === '')
-    if (emptyIndex !== -1) {
-      invalid.push({
-        line: lineIndex + 1,
-        text: rawLine,
-        reason: `第 ${emptyIndex + 1} 列内容为空`,
-      })
-      return
-    }
-    const longIndex = cells.findIndex((cell) => charLength(cell) > MAX_CELL_LENGTH)
-    if (longIndex !== -1) {
-      invalid.push({
-        line: lineIndex + 1,
-        text: rawLine,
-        reason: `第 ${longIndex + 1} 列内容不能超过 ${MAX_CELL_LENGTH} 个字符`,
-      })
-      return
-    }
-    rows.push({ values: cells })
   })
-  return { rows, invalid, totalLines }
+  return invalid
 })
+
+function cellError(rowIndex, colIndex) {
+  return invalidCells.value.get(`${rowIndex}:${colIndex}`) || ''
+}
+
+function isCellInvalid(rowIndex, colIndex) {
+  return showValidation.value && invalidCells.value.has(`${rowIndex}:${colIndex}`)
+}
+
+const gridMinWidth = computed(() => `${56 + columns.value.length * 204 + 132}px`)
 
 const validationMessage = computed(() => {
   if (!name.value.trim()) return '请填写题库名称'
   if (charLength(name.value.trim()) > 64) return '题库名称不能超过 64 个字符'
   if (charLength(description.value) > 500) return '描述不能超过 500 个字符'
   if (columnsError.value) return columnsError.value
-  if (parsed.value.totalLines === 0) return '请至少录入 1 道题目'
-  if (parsed.value.totalLines > 1000) return '最多 1000 道题目'
-  if (parsed.value.invalid.length > 0) {
-    const first = parsed.value.invalid[0]
-    return `第 ${first.line} 行格式有误：${first.reason}`
+  if (rows.value.length === 0) return '请至少添加 1 道题目'
+  if (rows.value.length > MAX_ROWS) return `最多 ${MAX_ROWS} 道题目`
+  for (let rowIndex = 0; rowIndex < rows.value.length; rowIndex += 1) {
+    for (let colIndex = 0; colIndex < columns.value.length; colIndex += 1) {
+      const error = cellError(rowIndex, colIndex)
+      if (error) {
+        return `第 ${rowIndex + 1} 题第 ${colIndex + 1} 列「${columnLabel(colIndex)}」${error}`
+      }
+    }
   }
   return ''
 })
 
-const canSave = computed(() => !validationMessage.value && !submitting.value && !uploading.value)
+function focusHeader(index) {
+  nextTick(() => {
+    const el = editorEl.value?.querySelector(`[data-header="${index}"]`)
+    if (!el) return
+    el.focus({ preventScroll: true })
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+}
 
-const questionLabel = computed(() => {
-  if (columns.value.length === 0) return '题目（请先添加列）'
-  const labels = columns.value.map((col, index) => col.header.trim() || `第 ${index + 1} 列`)
-  return `题目（每行 ${columns.value.length} 列：${labels.join('、')}，用 Tab 分隔）`
-})
+function focusCell(rowIndex, colIndex) {
+  nextTick(() => {
+    const el = gridScrollEl.value?.querySelector(`[data-cell="${rowIndex}:${colIndex}"]`)
+    if (!el) return
+    el.focus({ preventScroll: true })
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+}
 
-const questionsPlaceholder = computed(() => {
-  if (columns.value.length === 0) return '请先在上方添加列，再录入题目'
-  return columns.value.map((_, index) => `第${index + 1}列内容`).join('\t')
-})
+function focusFirstInvalid() {
+  if (!name.value.trim() || charLength(name.value.trim()) > 64) {
+    document.getElementById('bank-name')?.focus()
+    return
+  }
+  if (charLength(description.value) > 500) {
+    document.getElementById('bank-desc')?.focus()
+    return
+  }
+  if (columnsError.value) {
+    const index = invalidHeaders.value.size ? Math.min(...invalidHeaders.value) : 0
+    focusHeader(index)
+    return
+  }
+  if (rows.value.length === 0) {
+    editorEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    return
+  }
+  for (let rowIndex = 0; rowIndex < rows.value.length; rowIndex += 1) {
+    for (let colIndex = 0; colIndex < columns.value.length; colIndex += 1) {
+      if (invalidCells.value.has(`${rowIndex}:${colIndex}`)) {
+        focusCell(rowIndex, colIndex)
+        return
+      }
+    }
+  }
+}
 
 function syncColumns(bankColumns) {
   if (!Array.isArray(bankColumns) || bankColumns.length === 0) return
@@ -234,43 +327,77 @@ function payloadColumns() {
 
 function addColumn() {
   if (columns.value.length >= MAX_COLUMNS) return
-  const hadColumns = columns.value.length > 0
   columns.value.push({ key: null, header: '' })
-  if (hadColumns) {
-    // Keep each existing row aligned: a new trailing cell needs a trailing tab.
-    questionsText.value = questionsText.value
-      .split(/\r?\n/)
-      .map((line) => (line.trim() === '' ? line : `${line}\t`))
-      .join('\n')
-  }
-  const index = columns.value.length - 1
-  nextTick(() => headerEls[index]?.focus())
+  rows.value.forEach((row) => row.values.push(''))
+  focusHeader(columns.value.length - 1)
 }
 
 function removeColumn(index) {
-  columns.value.splice(index, 1)
-  questionsText.value = questionsText.value
-    .split(/\r?\n/)
-    .map((line) => {
-      if (line.trim() === '') return line
-      const cells = line.split('\t')
-      if (index < cells.length) cells.splice(index, 1)
-      return cells.join('\t')
-    })
-    .join('\n')
-}
-
-function handleQuestionsKeydown(event) {
-  if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+  if (columns.value.length <= 1) return
+  const hasData = rows.value.some((row) => String(row.values[index] ?? '').trim() !== '')
+  if (
+    hasData &&
+    !window.confirm(`删除「${columnLabel(index)}」列会同时删除该列下的全部内容，确定继续吗？`)
+  ) {
     return
   }
-  if (event.isComposing) return
-  // 在题目文本框内按 Tab 应插入列分隔符，而不是把焦点移到下一个控件。
-  // Shift+Tab 仍保留浏览器原生的焦点回退行为。
+  rows.value.forEach((row) => row.values.splice(index, 1))
+  columns.value.splice(index, 1)
+  focusHeader(Math.min(index, columns.value.length - 1))
+}
+
+function addRow(focusColumnIndex = 0) {
+  if (rows.value.length >= MAX_ROWS) {
+    notify(`最多 ${MAX_ROWS} 道题目`, 'error')
+    return
+  }
+  rows.value.push(createRow([]))
+  focusCell(rows.value.length - 1, Math.min(focusColumnIndex, columns.value.length - 1))
+}
+
+function duplicateRow(index) {
+  if (rows.value.length >= MAX_ROWS) {
+    notify(`最多 ${MAX_ROWS} 道题目`, 'error')
+    return
+  }
+  rows.value.splice(index + 1, 0, createRow([...rows.value[index].values]))
+}
+
+function removeRow(index) {
+  if (rowHasContent(rows.value[index]) && !window.confirm(`确定删除第 ${index + 1} 题吗？`)) {
+    return
+  }
+  rows.value.splice(index, 1)
+  if (rows.value.length > 0) {
+    focusCell(Math.min(index, rows.value.length - 1), 0)
+  }
+}
+
+function moveRow(index, offset) {
+  const target = index + offset
+  if (target < 0 || target >= rows.value.length) return
+  const [moved] = rows.value.splice(index, 1)
+  rows.value.splice(target, 0, moved)
+}
+
+function handleCellKeydown(event, rowIndex, colIndex) {
+  if (event.key !== 'Enter' || event.isComposing) return
+  if (event.ctrlKey || event.metaKey || event.altKey) return
   event.preventDefault()
-  const el = event.target
-  el.setRangeText('\t', el.selectionStart, el.selectionEnd, 'end')
-  el.dispatchEvent(new Event('input', { bubbles: true }))
+  const targetRow = rowIndex + (event.shiftKey ? -1 : 1)
+  if (targetRow >= 0 && targetRow < rows.value.length) {
+    focusCell(targetRow, colIndex)
+    return
+  }
+  // Enter on the last populated row adds a new row, keeping the column.
+  if (
+    !event.shiftKey &&
+    targetRow === rows.value.length &&
+    rows.value.length < MAX_ROWS &&
+    rowHasContent(rows.value[rowIndex])
+  ) {
+    addRow(colIndex)
+  }
 }
 
 async function loadBank() {
@@ -294,9 +421,8 @@ async function loadBank() {
     description.value = bank.description || ''
     visibility.value = bank.visibility
     syncColumns(bank.columns)
-    questionsText.value = (bank.questions || [])
-      .map((q) => (q.values || []).join('\t'))
-      .join('\n')
+    rows.value = (bank.questions || []).map((question) => createRow(question.values || []))
+    showValidation.value = false
   } catch {
     // toast shown by interceptor
   } finally {
@@ -306,10 +432,13 @@ async function loadBank() {
 
 async function save() {
   if (uploading.value) return
-  if (!canSave.value) {
-    if (validationMessage.value) notify(validationMessage.value, 'error')
+  if (validationMessage.value) {
+    showValidation.value = true
+    notify(validationMessage.value, 'error')
+    focusFirstInvalid()
     return
   }
+  showValidation.value = false
   submitting.value = true
   try {
     const payload = {
@@ -326,7 +455,9 @@ async function save() {
     }
     const { data } = await api.put(`/banks/${currentUuid.value}/questions`, {
       columns: payloadColumns(),
-      questions: parsed.value.rows,
+      questions: rows.value.map((row) => ({
+        values: row.values.map((value) => String(value ?? '').trim()),
+      })),
     })
     syncColumns(data.bank?.columns)
     notify('题库已保存', 'success')
@@ -338,6 +469,7 @@ async function save() {
   }
 }
 
+if (!currentUuid.value) initBlankEditor()
 onMounted(loadBank)
 </script>
 
@@ -347,8 +479,7 @@ onMounted(loadBank)
       <div>
         <h1>{{ isNew ? '新建题库' : '编辑题库' }}</h1>
         <p>
-          自定义表头和每列内容：每行一道题，各列内容按顺序用 <strong>Tab</strong> 分隔（可从表格软件直接复制粘贴）。
-          行顺序即练习顺序，题目允许重复。
+          像表格一样管理题目：列名可直接在表头修改，每个格子对应一道题的一项内容。行顺序即练习顺序，题目允许重复。
         </p>
       </div>
     </div>
@@ -375,7 +506,7 @@ onMounted(loadBank)
             @click="setMode('manual')"
           >
             <strong>手动输入</strong>
-            <span>直接填写列与题目文本</span>
+            <span>直接在表格中逐格填写</span>
           </button>
           <button
             type="button"
@@ -387,7 +518,7 @@ onMounted(loadBank)
             @click="setMode('upload')"
           >
             <strong>文件上传</strong>
-            <span>从 PDF 或 Excel 解析题目</span>
+            <span>PDF / Excel 解析后进入表格预览</span>
           </button>
         </div>
       </div>
@@ -431,7 +562,7 @@ onMounted(loadBank)
         </div>
         <div class="form-hint">
           支持 PDF 与 Excel（.xlsx / .xlsm），单个文件不超过 10MB。文件仅用于本次解析，解析完成后服务器会立即删除，不会保存。
-          Excel 读取第一个有数据的工作表（首行为表头）；PDF 按固定表格模板解析。
+          Excel 读取第一个有数据的工作表（首行为表头）；PDF 按固定表格模板解析。解析完成后在下方表格中预览和修改，保存前不会写入题库。
         </div>
         <div v-if="uploadError" class="form-error">{{ uploadError }}</div>
         <div v-if="uploadNotice" class="upload-notice">{{ uploadNotice }}</div>
@@ -464,39 +595,24 @@ onMounted(loadBank)
         <div class="form-hint">私有题库保存后即可自己练习，无需审核；公开题库或设为比赛套题需要单独提交管理员审核。</div>
       </div>
 
-      <div class="form-row">
-        <span class="form-label">题库列（表头与顺序）*</span>
-        <div class="column-editor">
-          <div v-if="columns.length" class="column-head">
-            <span>列序</span>
-            <span>表头（1–{{ MAX_HEADER_LENGTH }} 个字符）</span>
-            <span></span>
+      <section ref="editorEl" class="question-editor" aria-labelledby="question-editor-title">
+        <div class="editor-toolbar">
+          <div class="editor-heading">
+            <h2 id="question-editor-title">题目表格 <span class="required-mark">*</span></h2>
+            <div class="editor-counts" aria-live="polite">
+              <span class="count-pill">{{ rows.length }} 道题</span>
+              <span class="count-pill">{{ columns.length }} 列</span>
+            </div>
           </div>
-          <p v-if="columns.length === 0" class="column-empty">
-            还没有列。请点击下方「添加列」自行添加至少 1 列。
-          </p>
-          <div v-for="(col, index) in columns" :key="index" class="column-row">
-            <span class="column-no">{{ index + 1 }}</span>
-            <input
-              :id="`bank-col-${index}`"
-              :ref="(el) => setHeaderEl(index, el)"
-              v-model="col.header"
-              class="input"
-              type="text"
-              :maxlength="MAX_HEADER_LENGTH"
-              :placeholder="`第 ${index + 1} 列表头`"
-              :aria-label="`第 ${index + 1} 列表头`"
-            />
+          <div class="editor-actions">
             <button
-              class="btn btn-sm btn-ghost column-del"
+              class="btn btn-sm editor-add"
               type="button"
-              title="删除该列"
-              @click="removeColumn(index)"
+              :disabled="rows.length >= MAX_ROWS"
+              @click="addRow(0)"
             >
-              删除
+              ＋ 添加题目
             </button>
-          </div>
-          <div class="column-actions">
             <button
               class="btn btn-sm"
               type="button"
@@ -505,47 +621,208 @@ onMounted(loadBank)
             >
               ＋ 添加列
             </button>
-            <span class="form-hint">最多 {{ MAX_COLUMNS }} 列；列顺序即练习和比赛时从左到右的录入顺序。</span>
           </div>
         </div>
-        <div v-if="columnsError && columns.length" class="form-error">{{ columnsError }}</div>
-      </div>
 
-      <div class="form-row">
-        <label class="form-label" for="bank-questions">{{ questionLabel }}</label>
-        <textarea
-          id="bank-questions"
-          v-model="questionsText"
-          class="textarea"
-          style="min-height: 240px"
-          spellcheck="false"
-          :placeholder="questionsPlaceholder"
-          @keydown="handleQuestionsKeydown"
-        ></textarea>
-        <div class="form-hint">
-          共 {{ parsed.rows.length }} 道有效题目
-          <template v-if="parsed.invalid.length">
-            · <span class="form-error" style="display: inline">{{ parsed.invalid.length }} 行格式有误</span>
-          </template>
-          · 每项内容 1–{{ MAX_CELL_LENGTH }} 个字，可包含数字、字母、中文、空格和标点（不能包含 Tab 或换行）
+        <div v-if="mode === 'upload' && importMeta" class="import-preview-bar">
+          <span class="import-check" aria-hidden="true">✓</span>
+          <span>
+            <strong>导入预览</strong>
+            · {{ importMeta.filename }} · {{ importMeta.format }} · 解析时 {{ importMeta.rowCount }} 道题 ×
+            {{ importMeta.columnCount }} 列
+          </span>
+          <span class="import-tip">已展开在下方，可逐格校对修改</span>
         </div>
-        <div class="form-hint">在题目框内按 Tab 会插入制表符（切换列），不会跳到其他控件；按 Shift+Tab 可离开文本框。</div>
-        <div v-if="parsed.invalid.length" class="form-error">
-          <div v-for="item in parsed.invalid.slice(0, 5)" :key="item.line">
-            第 {{ item.line }} 行：{{ item.reason }}（「{{ item.text.slice(0, 30) }}」）
+
+        <div ref="gridScrollEl" class="grid-scroll">
+          <table class="question-grid" :style="{ minWidth: gridMinWidth }" aria-label="题目表格">
+            <colgroup>
+              <col class="col-index" />
+              <col v-for="(_, index) in columns" :key="index" />
+              <col class="col-actions" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th class="grid-index grid-corner" scope="col">#</th>
+                <th v-for="(col, index) in columns" :key="index" class="grid-head-cell" scope="col">
+                  <div class="head-meta">
+                    <span>第 {{ index + 1 }} 列</span>
+                    <button
+                      type="button"
+                      class="header-remove"
+                      :disabled="columns.length <= 1"
+                      :title="columns.length <= 1 ? '至少保留 1 列' : '删除该列'"
+                      :aria-label="`删除第 ${index + 1} 列`"
+                      @click="removeColumn(index)"
+                    >
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M4 4l8 8M12 4l-8 8" />
+                      </svg>
+                    </button>
+                  </div>
+                  <input
+                    :data-header="index"
+                    v-model="col.header"
+                    class="header-input"
+                    :class="{ invalid: showValidation && invalidHeaders.has(index) }"
+                    type="text"
+                    :maxlength="MAX_HEADER_LENGTH"
+                    placeholder="输入列名"
+                    :aria-label="`第 ${index + 1} 列表头`"
+                    :aria-invalid="showValidation && invalidHeaders.has(index)"
+                  />
+                </th>
+                <th class="grid-index grid-actions-head" scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, rowIndex) in rows" :key="row.id" class="grid-row">
+                <th scope="row" class="grid-index row-number">{{ rowIndex + 1 }}</th>
+                <td v-for="(col, colIndex) in columns" :key="colIndex" class="grid-cell">
+                  <input
+                    :data-cell="`${rowIndex}:${colIndex}`"
+                    v-model="row.values[colIndex]"
+                    class="cell-input"
+                    :class="{ invalid: isCellInvalid(rowIndex, colIndex) }"
+                    type="text"
+                    :maxlength="MAX_CELL_LENGTH"
+                    :placeholder="`输入${columnLabel(colIndex)}`"
+                    :aria-label="`第 ${rowIndex + 1} 题，${columnLabel(colIndex)}`"
+                    :aria-invalid="isCellInvalid(rowIndex, colIndex)"
+                    :title="showValidation ? cellError(rowIndex, colIndex) : ''"
+                    @keydown="handleCellKeydown($event, rowIndex, colIndex)"
+                  />
+                </td>
+                <td class="grid-action-cell">
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    :disabled="rowIndex === 0"
+                    :title="rowIndex === 0 ? '已经是第一题' : '上移'"
+                    :aria-label="`上移第 ${rowIndex + 1} 题`"
+                    @click="moveRow(rowIndex, -1)"
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M4 9.5 8 5.5l4 4" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    :disabled="rowIndex === rows.length - 1"
+                    :title="rowIndex === rows.length - 1 ? '已经是最后一题' : '下移'"
+                    :aria-label="`下移第 ${rowIndex + 1} 题`"
+                    @click="moveRow(rowIndex, 1)"
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.7"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M4 6.5 8 10.5l4-4" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    title="复制此题"
+                    :aria-label="`复制第 ${rowIndex + 1} 题`"
+                    @click="duplicateRow(rowIndex)"
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="5.5" y="5.5" width="7" height="7" rx="1.4" />
+                      <path d="M10.5 5.5V4.8a1.3 1.3 0 0 0-1.3-1.3H4.8a1.3 1.3 0 0 0-1.3 1.3v4.4a1.3 1.3 0 0 0 1.3 1.3h.7" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn danger"
+                    title="删除此题"
+                    :aria-label="`删除第 ${rowIndex + 1} 题`"
+                    @click="removeRow(rowIndex)"
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      stroke-linecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                    </svg>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div v-if="rows.length === 0" class="grid-empty">
+            <span class="grid-empty-icon" aria-hidden="true">▦</span>
+            <strong>还没有题目</strong>
+            <span>添加第一道题，或回到上方选择 PDF / Excel 导入。</span>
+            <button class="btn btn-sm editor-add" type="button" @click="addRow(0)">
+              ＋ 添加第一道题
+            </button>
           </div>
-          <div v-if="parsed.invalid.length > 5">……还有 {{ parsed.invalid.length - 5 }} 行</div>
         </div>
-      </div>
 
-      <p v-if="validationMessage && (name || questionsText)" class="form-error">{{ validationMessage }}</p>
+        <div class="editor-footer">
+          <span class="form-hint">Enter 跳到下一行 · Shift+Enter 回到上一行 · 每格最多 {{ MAX_CELL_LENGTH }} 字</span>
+          <span class="form-hint">
+            最多 {{ MAX_ROWS }} 道题、{{ MAX_COLUMNS }} 列；列顺序就是练习和比赛时从左到右的录入顺序。
+          </span>
+        </div>
+      </section>
+
+      <div v-if="showValidation && validationMessage" class="validation-banner" role="alert">
+        <span class="validation-badge" aria-hidden="true">!</span>
+        <span>{{ validationMessage }}</span>
+      </div>
 
       <div class="row-actions" style="margin-top: 16px">
-        <button class="btn btn-primary" type="button" :disabled="!canSave" @click="save">
+        <button class="btn btn-primary" type="button" :disabled="submitting || uploading" @click="save">
           <span v-if="submitting" class="spinner"></span>保存
         </button>
         <RouterLink class="btn btn-ghost" to="/banks">取消</RouterLink>
-        <span class="form-hint" style="margin: 0">提交审核请在题库列表中进行。</span>
+        <span class="form-hint" style="margin: 0">填写完整后即可保存；提交审核请在题库列表中进行。</span>
       </div>
     </div>
   </div>
@@ -644,59 +921,445 @@ onMounted(loadBank)
   font-size: 0.88rem;
 }
 
-.column-editor {
+/* ---------------- Question table editor ---------------- */
+
+.question-editor {
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px 14px;
-  background: #fbfcfe;
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+  scroll-margin-top: 72px;
 }
 
-.column-head,
-.column-row {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) 64px;
-  gap: 10px;
+.editor-toolbar {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, #fbfcff 0%, #f7f9fd 100%);
 }
 
-.column-head {
+.editor-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.editor-heading h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.required-mark {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.editor-counts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--text-muted);
   font-size: 0.78rem;
-  color: var(--text-muted);
-  padding: 0 2px 6px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.column-row {
-  margin-bottom: 8px;
+.editor-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.column-no {
+.editor-add {
+  background: var(--primary-soft);
+  border-color: transparent;
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.editor-add:hover:not(:disabled) {
+  background: #dbe4ff;
+  border-color: transparent;
+}
+
+.import-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-bottom: 1px solid #dcece5;
+  background: #f0f7f4;
+  color: #26624c;
+  font-size: 0.86rem;
+}
+
+.import-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--success);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.import-tip {
+  color: #56816f;
+}
+
+.grid-scroll {
+  max-height: min(62vh, 620px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.question-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+.col-index {
+  width: 56px;
+}
+
+.col-actions {
+  width: 132px;
+}
+
+.question-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 8px 10px 9px;
+  border-bottom: 1px solid var(--border);
+  background: #f8faff;
   color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 0.82rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: left;
+}
+
+.question-grid .grid-index {
+  position: sticky;
+  z-index: 4;
+  width: 56px;
+  padding: 0;
+  background: #f8faff;
   text-align: center;
 }
 
-.column-empty {
-  margin: 0 0 8px;
-  padding: 10px 4px;
-  color: var(--text-muted);
-  font-size: 0.9rem;
+.question-grid thead .grid-index {
+  z-index: 6;
+  background: #f3f6fc;
 }
 
-.column-del {
-  color: var(--danger);
-  width: 100%;
+.question-grid thead .grid-corner {
+  left: 0;
+  border-right: 1px solid var(--border);
+  font-family: var(--numeric);
+  font-variant-numeric: tabular-nums;
 }
 
-.column-actions {
+.question-grid thead .grid-actions-head {
+  right: 0;
+  width: 132px;
+  border-left: 1px solid var(--border);
+  text-align: center;
+}
+
+.head-meta {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 4px;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 20px;
+  margin-bottom: 5px;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
-.column-actions .form-hint {
-  margin-top: 0;
+.header-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #98a2b3;
+  cursor: pointer;
+}
+
+.header-remove:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.header-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.28;
+}
+
+.header-input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 650;
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.header-input::placeholder {
+  color: #a4aec0;
+  font-weight: 400;
+}
+
+.header-input:hover {
+  border-color: var(--border);
+}
+
+.header-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(53, 89, 224, 0.14);
+}
+
+.header-input.invalid {
+  border-color: #e6a3a3;
+  background: #fffafa;
+}
+
+.grid-row {
+  --grid-row-bg: #fff;
+}
+
+.grid-row:hover,
+.grid-row:focus-within {
+  --grid-row-bg: #fafbff;
+}
+
+.grid-row > td,
+.grid-row > th {
+  border-bottom: 1px solid #edf0f5;
+  background: var(--grid-row-bg);
+}
+
+.grid-row:last-child > td,
+.grid-row:last-child > th {
+  border-bottom: 0;
+}
+
+.question-grid tbody .grid-index {
+  z-index: 2;
+  background: var(--grid-row-bg);
+}
+
+.row-number {
+  left: 0;
+  border-right: 1px solid #edf0f5;
+  color: var(--text-muted);
+  font-family: var(--numeric);
+  font-size: 0.8rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.grid-cell {
+  padding: 0;
+}
+
+.cell-input {
+  display: block;
+  width: 100%;
+  height: 44px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.92rem;
+  outline: none;
+  box-shadow: inset 0 0 0 2px transparent;
+  transition: background 0.1s ease, box-shadow 0.1s ease;
+}
+
+.cell-input::placeholder {
+  color: #b2bbca;
+}
+
+.cell-input:hover {
+  background: rgba(53, 89, 224, 0.03);
+}
+
+.cell-input:focus {
+  position: relative;
+  z-index: 1;
+  background: #fff;
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+
+.cell-input.invalid {
+  background: #fff7f7;
+  box-shadow: inset 0 0 0 1.5px #e3a1a1;
+}
+
+.cell-input.invalid:focus {
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
+.grid-action-cell {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  width: 132px;
+  padding: 0 6px;
+  border-left: 1px solid #edf0f5;
+  background: var(--grid-row-bg);
+  white-space: nowrap;
+  text-align: center;
+  box-shadow: -4px 0 8px -8px rgba(16, 24, 40, 0.12);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
+  margin: 0 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #8d99ad;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+}
+
+.icon-btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.icon-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.28;
+}
+
+.icon-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.grid-empty {
+  position: sticky;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 38px 18px 42px;
+  background: #fff;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  text-align: center;
+}
+
+.grid-empty-icon {
+  color: #b6c0d3;
+  font-size: 1.7rem;
+  line-height: 1;
+}
+
+.grid-empty strong {
+  color: var(--text);
+  font-size: 0.95rem;
+}
+
+.grid-empty .btn {
+  margin-top: 6px;
+}
+
+.editor-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--border);
+  background: #fbfcfe;
+}
+
+.editor-footer .form-hint {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.validation-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid #f0c2c2;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: #b23c3c;
+  font-size: 0.88rem;
+}
+
+.validation-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
 }
 </style>

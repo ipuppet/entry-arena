@@ -33,6 +33,25 @@ services:
       timeout: 3s
       retries: 12
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   backend:
     build:
       context: ./backend
@@ -40,9 +59,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       FLASK_APP: wsgi
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://entry_arena:entry-arena-change-me@postgres:5432/entry_arena}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-entry-arena}
+      REDIS_MAX_CONNECTIONS: ${REDIS_MAX_CONNECTIONS:-128}
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in the root .env file}
       TRUSTED_PROXY_HOPS: "1"
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-}
@@ -51,9 +75,11 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SEED_DEMO: ${SEED_DEMO:-false}
+      WORKERS: ${WORKERS:-2}
       THREADS: ${THREADS:-64}
       WS_MAX_CONNECTIONS_PER_USER: ${WS_MAX_CONNECTIONS_PER_USER:-4}
       WS_MAX_CONNECTIONS_TOTAL: ${WS_MAX_CONNECTIONS_TOTAL:-32}
+      WS_CONNECTION_LEASE_SECONDS: ${WS_CONNECTION_LEASE_SECONDS:-30}
     expose:
       - "8000"
     healthcheck:
@@ -93,3 +119,5 @@ services:
 volumes:
   postgres_data:
     name: entry-arena-postgres-data
+  redis_data:
+    name: entry-arena-redis-data

@@ -8,13 +8,17 @@ from flask import Flask, request
 from flask_login import current_user
 
 from app.infra.rate_limit import SlidingWindowLimiter
+from app.infra.redis import redis_client, redis_prefix
 from app.errors import ApiError
 
 
 def register_security(app: Flask) -> None:
     """Browser hardening, CORS and Origin checks for the separated frontend."""
 
-    app.extensions["rate_limiter"] = SlidingWindowLimiter()
+    app.extensions["rate_limiter"] = SlidingWindowLimiter(
+        redis_client(app),
+        key_prefix=f"{redis_prefix(app)}:rl",
+    )
 
     @app.before_request
     def _same_origin_for_mutations():

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from functools import wraps
 
 from flask import current_app
@@ -10,21 +9,19 @@ from sqlalchemy import func, or_, select
 
 from app.errors import ApiError
 from app.extensions import db
+from app.infra.locks import distributed_lock
 from app.infra.rate_limit import limiter_from_app
 from app.infra.realtime import revoke_user_sockets
 from app.models.user import ROLES, User
 from app.services import audit_service
 from app.utils import clean_password, paginated
 
-# Serialize role/active/reset changes so the last-admin check and account
-# disablement cannot race with another admin request in this worker.
-_ADMIN_USER_LOCK = threading.RLock()
-
-
+# Serialize role/active/reset changes with a shared Redis lock so the
+# last-admin check and account disablement cannot race across workers.
 def _admin_user_serialized(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
-        with _ADMIN_USER_LOCK:
+        with distributed_lock("admin-users"):
             return func(*args, **kwargs)
 
     return wrapper
@@ -107,7 +104,7 @@ def update_user(actor: User, uuid: str, data: dict) -> User:
 
 
 def clear_user_rate_limits(user: User) -> int:
-    """Clear in-memory rate-limit windows associated with one user.
+    """Clear Redis rate-limit windows associated with one user.
 
     Login failures are keyed by IP + username, change-password failures by
     user id and invite-code failures by IP + user id.  Once the matching login

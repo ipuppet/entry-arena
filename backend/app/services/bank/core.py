@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from functools import wraps
 
 from sqlalchemy import func, select
@@ -12,17 +11,15 @@ from app.errors import ApiError
 from app.models.bank import QuestionBank
 from app.models.competition import Competition
 from app.models.user import User
+from app.infra.locks import distributed_lock
 
-# Bank mutations and their quota checks are serialized in this worker.  It is a
-# separate lock from competition_guard; functions that need both always acquire
-# the bank lock first and then the competition lock (never the reverse).
-_BANK_LOCK = threading.RLock()
-
-
+# Bank mutations and their quota checks are serialized by a shared Redis lock.
+# It is a separate lock from competition_guard; functions that need both always
+# acquire the bank lock first and then the competition lock (never the reverse).
 def _bank_serialized(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
-        with _BANK_LOCK:
+        with distributed_lock("bank"):
             return func(*args, **kwargs)
 
     return wrapper

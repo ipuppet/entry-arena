@@ -97,6 +97,17 @@ class Config:
     # PostgreSQL only.  The URL comes from DATABASE_URL and must use the
     # postgresql+psycopg:// driver prefix.
     SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "")
+    # Shared Redis is required for rate limits, distributed locks, WebSocket
+    # pub/sub and the multi-worker deadline scheduler.
+    REDIS_URL = os.environ.get("REDIS_URL")
+    REDIS_KEY_PREFIX = os.environ.get("REDIS_KEY_PREFIX", "entry-arena")
+    REDIS_MAX_CONNECTIONS = _env_int("REDIS_MAX_CONNECTIONS", 128)
+    # Distributed lock lease and how long a request waits for a busy lock.
+    REDIS_LOCK_TTL_SECONDS = _env_int("REDIS_LOCK_TTL_SECONDS", 120)
+    REDIS_LOCK_WAIT_SECONDS = _env_int("REDIS_LOCK_WAIT_SECONDS", 30)
+    # A dead worker's WebSocket connection leases expire after this period.
+    WS_CONNECTION_LEASE_SECONDS = _env_int("WS_CONNECTION_LEASE_SECONDS", 30)
+
     # gthread workers serve many requests at once; keep the pool large enough
     # that bursts do not queue for a connection.
     SQLALCHEMY_ENGINE_OPTIONS = {

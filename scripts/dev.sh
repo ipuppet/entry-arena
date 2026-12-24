@@ -20,6 +20,10 @@ if [ -z "${DATABASE_URL:-}" ] && [ ! -f "$BACKEND/.env" ]; then
   echo "Database not configured: set DATABASE_URL=postgresql+psycopg://... or create backend/.env" >&2
   exit 1
 fi
+if [ -z "${REDIS_URL:-}" ] && [ ! -f "$BACKEND/.env" ]; then
+  echo "Redis not configured: set REDIS_URL=redis://... or create backend/.env" >&2
+  exit 1
+fi
 
 echo "==> Syncing backend dependencies (uv)"
 uv sync --locked

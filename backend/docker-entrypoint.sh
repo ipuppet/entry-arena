@@ -9,6 +9,11 @@ if [ -z "${DATABASE_URL:-}" ]; then
   exit 1
 fi
 
+if [ -z "${REDIS_URL:-}" ]; then
+  echo "REDIS_URL is not set: provide a Redis connection URL (redis://...)" >&2
+  exit 1
+fi
+
 if [ -z "${SECRET_KEY:-}" ]; then
   echo "SECRET_KEY is not set: provide it via the environment (Docker Compose: root .env)." >&2
   exit 1
@@ -86,7 +91,7 @@ esac
 echo "==> Starting backend API: http://0.0.0.0:${PORT:-8000}"
 exec gunicorn \
   --worker-class gthread \
-  --workers 1 \
+  --workers "${WORKERS:-2}" \
   --threads "${THREADS:-64}" \
   --bind "0.0.0.0:${PORT:-8000}" \
   --access-logfile - \

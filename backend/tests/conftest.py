@@ -6,6 +6,12 @@ import os
 
 import pytest
 
+# Tests need a local Redis (database index 15 by default) for the shared
+# limiter, distributed locks and WebSocket pub/sub.  Set TEST_REDIS_URL to
+# point at a dedicated instance/database.
+TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL") or "redis://127.0.0.1:6379/15"
+os.environ.setdefault("REDIS_URL", TEST_REDIS_URL)
+
 from app import create_app
 from app.extensions import db
 from app.models.user import User

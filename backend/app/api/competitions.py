@@ -15,7 +15,10 @@ from flask_login import current_user, login_required
 from app.extensions import db, sock
 from app.models.user import User
 from app.infra.rate_limit import reserve_or_raise
-from app.infra.realtime import publish_competition_change
+from app.infra.realtime import (
+    CompetitionHubUnavailable,
+    publish_competition_change,
+)
 from app.services import competition
 from app.utils import parse_pagination, json_body
 from app.errors import ApiError
@@ -156,7 +159,12 @@ def competition_socket(ws, uuid: str):
     app = current_app._get_current_object()
     user_id = current_user.id
     session_version = current_user.session_version
-    subscription = hub.subscribe(uuid, user_id=user_id)
+    try:
+        subscription = hub.subscribe(uuid, user_id=user_id)
+    except CompetitionHubUnavailable:
+        current_app.logger.exception("Competition WebSocket backend unavailable")
+        ws.close(1011, "unavailable")
+        return
     if subscription is None:
         ws.close(4429, "too many socket connections")
         return

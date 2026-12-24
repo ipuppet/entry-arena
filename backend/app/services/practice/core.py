@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-import threading
+from contextlib import contextmanager
 from functools import wraps
 
 from sqlalchemy import select
@@ -15,20 +15,24 @@ from app.models.competition import Competition, CompetitionParticipant
 from app.models.practice import AnswerSession
 from app.utils import utcnow
 from app.errors import ApiError
+from app.infra.locks import distributed_lock
 
 MAX_DURATION_MS = 24 * 60 * 60 * 1000  # 24 hours
 
 # Serializes ordinary practice create/finish/cancel so quota checks and the
-# single-finish invariant cannot race between worker threads.  Competition
-# attempts are additionally serialized by competition.competition_guard;
-# when both locks are needed the order is always competition -> practice.
-_PRACTICE_LOCK = threading.RLock()
+# single-finish invariant cannot race between workers.  Competition attempts
+# are additionally serialized by competition.competition_guard; when both
+# locks are needed the order is always competition -> practice.
+@contextmanager
+def practice_guard():
+    with distributed_lock("practice"):
+        yield
 
 
 def _practice_serialized(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
-        with _PRACTICE_LOCK:
+        with distributed_lock("practice"):
             return func(*args, **kwargs)
 
     return wrapper

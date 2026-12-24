@@ -18,7 +18,7 @@ from .checkpoints import (
     _normalize_checkpoint_snapshot,
 )
 from .core import (
-    _PRACTICE_LOCK,
+    practice_guard,
     _clean_elapsed,
     _refresh_session_or_404,
     _require_active_competition_participant,
@@ -44,7 +44,7 @@ def finish_session(session: AnswerSession, user: User, data: dict) -> AnswerSess
             if comp is not None:
                 competition_service.finish_if_all_done_locked(comp)
             return finished
-    with _PRACTICE_LOCK:
+    with practice_guard():
         _refresh_session_or_404(session)
         return _finish_session_locked(session, user, data)
 

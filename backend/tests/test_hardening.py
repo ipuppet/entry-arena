@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import threading
 import time
-from collections import deque
 
 from flask import jsonify, request
 
 from app import create_app
 from app.extensions import db
 from app.models.user import User
+from app.infra.locks import distributed_lock
 from app.infra.rate_limit import SlidingWindowLimiter
 from app.infra.realtime import CompetitionHub
 from tests.conftest import create_bank, login_as, register
@@ -147,23 +148,29 @@ def test_origin_check_compares_scheme_not_only_netloc(app, make_user):
     assert allowed.status_code == 200, allowed.get_json()
 
 
-def test_limiter_atomic_reservation_release_and_expiry_cleanup():
-    limiter = SlidingWindowLimiter()
+def test_limiter_atomic_reservation_release_and_expiry_cleanup(app):
+    redis = app.extensions["redis"]
+    prefix = f"{app.config['REDIS_KEY_PREFIX']}:rl"
+    limiter = SlidingWindowLimiter(redis, key_prefix=prefix)
     assert limiter.retry_after("missing", 2, 60) is None
-    assert "missing" not in limiter._events
+    assert not redis.exists(limiter._key("missing"))
 
     allowed, retry, token = limiter.try_reserve("key", 1, 60)
     assert allowed is True and retry is None and token is not None
-    second_allowed, second_retry, second_token = limiter.try_reserve("key", 1, 60)
+    # The state is visible through a second limiter instance backed by Redis.
+    other = SlidingWindowLimiter(redis, key_prefix=prefix)
+    second_allowed, second_retry, second_token = other.try_reserve("key", 1, 60)
     assert second_allowed is False and second_retry >= 1 and second_token is None
+    assert redis.zcard(limiter._key("key")) == 1
     limiter.release("key", token)
-    assert "key" not in limiter._events
+    assert redis.zcard(limiter._key("key")) == 0
     assert limiter.try_reserve("key", 1, 60)[0] is True
 
-    limiter._events["old"] = deque([time.monotonic() - 5])
-    limiter._windows["old"] = 1
+    # Read-only checks prune expired members and remove empty keys.
+    now_ms = int(time.time() * 1000)
+    redis.zadd(limiter._key("old"), {"stale": now_ms - 5000})
     assert limiter.retry_after("old", 5, 1) is None
-    assert "old" not in limiter._events and "old" not in limiter._windows
+    assert not redis.exists(limiter._key("old"))
 
 
 def test_preview_flag_must_be_a_real_boolean(app, make_user):
@@ -189,8 +196,10 @@ def test_preview_flag_must_be_a_real_boolean(app, make_user):
     assert client.get("/api/practice/sessions").get_json()["pagination"]["total"] == 0
 
 
-def test_competition_hub_connection_limits_and_revocation():
-    hub = CompetitionHub(max_per_user=1, max_total=2)
+def test_competition_hub_connection_limits_and_revocation(app):
+    redis = app.extensions["redis"]
+    prefix = f"{app.config['REDIS_KEY_PREFIX']}:hub-limits"
+    hub = CompetitionHub(redis, key_prefix=prefix, max_per_user=1, max_total=2)
     first = hub.subscribe("comp-a", user_id=1)
     assert first is not None
     assert hub.subscribe("comp-a", user_id=1) is None
@@ -209,3 +218,49 @@ def test_competition_hub_connection_limits_and_revocation():
     hub.unsubscribe("comp-b", second)
     hub.unsubscribe("comp-c", third)
     assert hub.total_subscribers == 0
+
+
+def test_redis_hub_delivers_messages_across_independent_instances(app):
+    redis = app.extensions["redis"]
+    prefix = f"{app.config['REDIS_KEY_PREFIX']}:hub-cross"
+    publisher = CompetitionHub(redis, key_prefix=prefix)
+    subscriber_hub = CompetitionHub(redis, key_prefix=prefix)
+    subscription = subscriber_hub.subscribe("comp-x", user_id=7)
+    assert subscription is not None
+    try:
+        publisher.publish("comp-x")
+        assert subscription.changed.wait(timeout=2.0)
+        subscription.changed.clear()
+        publisher.revoke_user(7)
+        assert subscription.revoked.wait(timeout=2.0)
+    finally:
+        subscriber_hub.unsubscribe("comp-x", subscription)
+
+
+def test_redis_distributed_lock_serializes_workers(app):
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+    errors = []
+
+    def worker():
+        nonlocal active, max_active
+        try:
+            with app.app_context():
+                with distributed_lock("hardening-test", wait=5):
+                    with state_lock:
+                        active += 1
+                        max_active = max(max_active, active)
+                    time.sleep(0.05)
+                    with state_lock:
+                        active -= 1
+        except Exception as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not errors
+    assert max_active == 1

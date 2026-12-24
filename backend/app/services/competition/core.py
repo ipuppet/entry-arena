@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import secrets
-import threading
 from contextlib import contextmanager
 
 from flask import current_app
@@ -20,6 +19,7 @@ from app.services import bank as bank_service
 from app.utils import clean_text
 from app.errors import ApiError
 from app.services.bank_columns import resolve_columns
+from app.infra.locks import distributed_lock
 
 MAX_SPEED_CPM = 30000
 MAX_COUNTDOWN_SECONDS = 24 * 60 * 60
@@ -27,17 +27,12 @@ DEFAULT_MIN_COMPLETION_RATE = 0.8
 JOIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 JOIN_CODE_LENGTH = 8
 
-# All competition state transitions run under one re-entrant lock.  The
-# documented Gunicorn deployment uses one worker process; this closes the
-# create / join / update / delete and start_attempt / finish_competition
-# race windows.  Multi-worker deployments are not supported without replacing
-# these process-local locks (and the realtime hub/limiter) with shared state.
-_COMPETITION_LOCK = threading.RLock()
-
-
+# All competition state transitions run under one shared Redis lock, closing
+# the create / join / update / delete and start_attempt / finish_competition
+# race windows across all workers and instances.
 @contextmanager
 def competition_guard():
-    with _COMPETITION_LOCK:
+    with distributed_lock("competition"):
         yield
 
 

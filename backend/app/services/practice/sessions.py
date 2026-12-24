@@ -20,7 +20,7 @@ from app.services.bank_columns import resolve_columns
 from app.utils import utcnow
 
 from .core import (
-    _PRACTICE_LOCK,
+    practice_guard,
     _practice_serialized,
     _question_targets,
     _refresh_session_or_404,
@@ -179,7 +179,7 @@ def mark_session_shown(session: AnswerSession, user: User) -> AnswerSession:
         with competition.competition_guard():
             _refresh_session_or_404(session)
             return _mark_session_shown_locked(session, user)
-    with _PRACTICE_LOCK:
+    with practice_guard():
         _refresh_session_or_404(session)
         return _mark_session_shown_locked(session, user)
 
@@ -201,7 +201,7 @@ def discard_session(session: AnswerSession, user: User) -> None:
     Cancelled practice leaves no history record and releases the active-session
     quota.  Competition attempts are single-use and cannot be cancelled.
     """
-    with _PRACTICE_LOCK:
+    with practice_guard():
         _refresh_session_or_404(session)
         if session.user_id != user.id:
             raise ApiError("FORBIDDEN", "只能取消自己的练习", 403)

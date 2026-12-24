@@ -16,7 +16,7 @@ from app.utils import to_iso_ms, utcnow
 from app.errors import ApiError
 
 from .core import (
-    _PRACTICE_LOCK,
+    practice_guard,
     _clean_elapsed,
     _clean_input,
     _refresh_session_or_404,
@@ -136,7 +136,7 @@ def save_checkpoint(session: AnswerSession, user: User, data: dict) -> dict:
         with competition.competition_guard():
             _refresh_session_or_404(session)
             return _save_checkpoint_locked(session, user, data)
-    with _PRACTICE_LOCK:
+    with practice_guard():
         _refresh_session_or_404(session)
         return _save_checkpoint_locked(session, user, data)
 

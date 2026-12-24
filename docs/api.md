@@ -407,7 +407,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 - 比赛被删除或对当前用户不再可见：`{ "type": "competition_removed", "uuid": "…" }`，随后服务端关闭连接（4404）。
 - 服务端每 25 秒发送 ping；连接关闭码 4401 表示连接期间用户身份失效（含改密/重置密码/禁用导致的版本变化），1011 表示服务端暂时不可用，4429 表示 WebSocket 连接数超过限制（每用户默认 4、全局默认 32，可配置）。客户端只需接收，无需发送业务消息；断线后先重新拉取详情再重连。
 
-实现：Flask-Sock + 进程内 `CompetitionHub` 广播。广播只包含比赛 uuid，每个接收端在独立应用上下文中按自己的用户身份重新查询详情，因此不会把创建者才可见的邀请码发给其他用户。每个订阅记录 `user_id`，改密/重置/禁用时按用户触发撤回事件；快照同时校验 `session_version`。前端只维持一条 WebSocket，重连期间用 REST 补齐状态。
+实现：Flask-Sock + Redis Pub/Sub 广播（`backend/app/infra/realtime.py` 的 `CompetitionHub`）。写操作提交后向比赛频道发布只包含比赛 uuid 的轻量通知；每个 worker 的监听线程收到后唤醒本进程的 WebSocket，接收端在独立应用上下文中按自己的用户身份重新查询详情，因此不会把创建者才可见的邀请码发给其他用户。每个订阅记录 `user_id`，改密/重置/禁用时向该用户频道发布撤回通知，使任意 worker 上的相关订阅收到 `revoked` 事件；快照同时校验 `session_version`。前端只维持一条 WebSocket，重连期间用 REST 补齐状态。
 
 ### PUT `/api/competitions/{uuid}`
 
@@ -435,7 +435,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/competitions/{uuid}/finish`
 
-仅创建者；仅 `running → finished`。手动结束是主持人的主动终止：结束所有 `in_progress` 参赛者的 session（状态置 `abandoned`，其 participant 也置 `abandoned`），之后不可再开始/提交。限时比赛到点由服务端调度器/请求路径自动结束时则不走“放弃”语义：按各 session 最新快照强制提交并计分（`auto_submitted=true`），比赛 `finished_at` 记为 `deadline_at`。比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交由同一进程内可重入锁串行化，并在锁内刷新数据库状态；对象已被并发删除时返回 404。部署固定为单 worker（线程锁与 WebSocket 广播仍在进程内），不支持多 worker 并发写同一数据库。
+仅创建者；仅 `running → finished`。手动结束是主持人的主动终止：结束所有 `in_progress` 参赛者的 session（状态置 `abandoned`，其 participant 也置 `abandoned`），之后不可再开始/提交。限时比赛到点由服务端调度器/请求路径自动结束时则不走“放弃”语义：按各 session 最新快照强制提交并计分（`auto_submitted=true`），比赛 `finished_at` 记为 `deadline_at`。比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交由同一把 Redis 分布式可重入锁（对所有 worker/实例生效）串行化，并在锁内刷新数据库状态；对象已被并发删除时返回 404。
 
 ### POST `/api/competitions/{uuid}/sessions`
 
@@ -505,7 +505,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### POST `/api/admin/users/{uuid}/clear-limits`
 
-管理员清除指定用户的受控状态记录（当前为进程内限流状态）：登录失败（`login:<ip>:<username>` 及其 IP 维度 `login-ip:<ip>`）、修改密码失败（`change-password:<user id>`）、邀请码尝试（`join-code:<ip>:<user id>`）。成功返回 `200 { "ok": true, "cleared": N }`，并写入 `user.clear_limits` 管理日志；账号被禁用（`is_active=false`）等持久状态不由此接口修改。
+管理员清除指定用户的受控状态记录（当前为 Redis 限流状态，仅清除当前 `REDIS_KEY_PREFIX` 命名空间下的对应窗口）：登录失败（`login:<ip>:<username>` 及其 IP 维度 `login-ip:<ip>`）、修改密码失败（`change-password:<user id>`）、邀请码尝试（`join-code:<ip>:<user id>`）。成功返回 `200 { "ok": true, "cleared": N }`，并写入 `user.clear_limits` 管理日志；账号被禁用（`is_active=false`）等持久状态不由此接口修改。
 
 ### GET `/api/admin/audit-logs?action=&target_type=&page=&page_size=`
 
@@ -519,12 +519,12 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 安全实现补充：
 
-- 登录、注册、邀请码使用进程内滑动窗口限流器（`backend/app/infra/rate_limit.py`）；WebSocket 通知也在进程内广播。`scripts/start.sh` 使用 Gunicorn **1 个 gthread worker + 多线程**（`THREADS`，默认 64）以共享这些内存状态，每个打开的 WebSocket 占用一个线程；多 worker/多实例部署需换成共享存储与消息总线（如 Redis）。
+- 登录、注册、邀请码等使用 Redis 滑动窗口限流器（`backend/app/infra/rate_limit.py`）：原子预留/释放/清理均由 Lua 脚本在 Redis 内完成，所有 worker 共享计数；键带 TTL，窗口过期自动清理。WebSocket 通知通过 Redis Pub/Sub 跨 worker 广播；连接数用 Redis 有序集合按全局/每用户上限原子预留，连接凭租约续期。`scripts/start.sh` 默认启动 Gunicorn **`WORKERS=2` 个 gthread worker + 每 worker 多线程**（`THREADS`，默认 64），可水平扩展；每个打开的 WebSocket 占用一个线程。
 - CORS：仅对 `/api` 响应且 Origin 同源或在 `FRONTEND_ORIGINS` 中时返回精确的 `Access-Control-Allow-Origin` 与 `Access-Control-Allow-Credentials: true`；预检允许 `Content-Type`、`Accept`，`Vary: Origin`，错误响应同样携带 CORS 头。Flask 只提供 `/api` 与比赛 WebSocket，不带 SPA/静态资源路由（`/`、`/banks`、`/static/...` 均为 404）。
-- 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用可重入锁，并在锁内刷新数据库状态，关闭并发状态转换与删除竞态窗口；普通练习创建/完成/取消用练习锁（锁顺序：比赛→练习），题库写操作用题库锁，管理员用户/最后管理员校验用管理员用户锁，配额检查与创建在同一把锁内；这些锁均为单进程线程锁，部署固定单 worker。
-- 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 按 `user_id` 撤回 WebSocket，快照复核版本；WS 每用户最多 4 个、全局最多 32 个（`WS_MAX_CONNECTIONS_PER_USER` / `WS_MAX_CONNECTIONS_TOTAL`），超限关闭码 4429。
+- 比赛创建/修改/删除/加入/发布/开始/结束/开始答题与提交共用 Redis 分布式可重入锁 `competition`，并在锁内刷新数据库状态，关闭跨 worker/实例的并发状态转换与删除竞态窗口；普通练习创建/完成/取消用 `practice` 锁（锁顺序：比赛→练习），题库写操作用 `bank` 锁，管理员用户/最后管理员校验用 `admin-users` 锁，配额检查与创建在同一把锁内。锁使用唯一 owner token + Lua 比较删除，支持同线程重入和租约超时自动释放。
+- 会话版本：`User.get_id()` 返回 `用户ID:session_version`，`user_loader` 拒绝无版本段、版本不匹配或禁用账号。改密/重置密码/禁用递增版本并刷新当前会话（改密自身）；`CompetitionHub` 通过 Redis 用户频道按 `user_id` 撤回所有 worker 上的 WebSocket，快照复核版本；WS 每用户最多 4 个（`WS_MAX_CONNECTIONS_PER_USER`）、全局最多 32 个（`WS_MAX_CONNECTIONS_TOTAL`，跨 worker 共享），超限关闭码 4429。
 - 反向代理：`TRUSTED_PROXY_HOPS` 默认 0（不信任 `X-Forwarded-*`）；仅在可信 Nginx 等代理后用该变量设置层数，Werkzeug `ProxyFix` 会重写请求的 remote_addr/scheme/host，使限流与审计使用真实客户端 IP。限流器的预留/释放是原子操作并定期清理过期键。用户名统一转小写（大小写不敏感）。Origin 校验比较完整 `scheme://host[:port]` 而不是只比较 netloc。
-- 限时比赛：`countdown_seconds` 从每位参赛者自己的首次 `shown` 起算，个人截止时间为 `timing_started_at + countdown_seconds`；开始比赛不会开始计时。后台守护线程默认每 1 秒检查到点参赛者，宽限期默认 2 秒（固定策略，见 `backend/app/limits.py`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，仅该参赛者 `auto_submitted=true`。其他已开始或尚未开始的参赛者不受影响。任一参赛者被强制提交或全员完成导致房间结束时广播 WebSocket 快照。宽限期外该参赛者的 shown/checkpoints 返回 `409 COMPETITION_FINISHED`，finish 先触发强制提交再幂等返回已提交结果；尚未开始的参赛者仍可开始并得到完整限时。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
+- 限时比赛：`countdown_seconds` 从每位参赛者自己的首次 `shown` 起算，个人截止时间为 `timing_started_at + countdown_seconds`；开始比赛不会开始计时。每个 worker 的后台调度线程默认每 1 秒尝试一个短租约 Redis 锁，只有获得锁的 worker 执行到点检查；宽限期默认 2 秒（固定策略，见 `backend/app/limits.py`）。到期强制提交与正常 finish 共用同一计分函数；强制提交的用时为 `min(now - timing_started_at, deadline_at - timing_started_at)`，仅该参赛者 `auto_submitted=true`。其他已开始或尚未开始的参赛者不受影响。任一参赛者被强制提交或全员完成导致房间结束时广播 WebSocket 快照。宽限期外该参赛者的 shown/checkpoints 返回 `409 COMPETITION_FINISHED`，finish 先触发强制提交再幂等返回已提交结果；尚未开始的参赛者仍可开始并得到完整限时。测试模式不启动守护线程，测试直接调用 `enforce_due_competitions(now)`。
 - `duration_ms` 以首次 `shown` 的服务端收包时间为起点，终点优先取服务端已确认且内容与最终答案一致的完成分段收包时间，否则取首次被接受的 `finish` 服务端收包时间（限时比赛到达截止时间时封顶）；分段确认使用链式摘要和服务端收包时间线；提交输入不限长度，错误/超长格按严格相等判错；练习与比赛统一以截至最后一个非空输入所在格的计分项为正确率分母（末尾未输完的正确前缀不计分、不计完成度，含错误的未输完输入判错）；速度、加权单位只统计正确格，加权速度超过合理上限时速度系数归零。
 - 普通练习未完成会话可通过取消接口删除，取消不计入历史与统计；比赛答题不能取消，但可退出后继续。
 - 每个用户最多 10 个未完成练习（超时普通练习自动置为 `abandoned` 释放额度）、最多 5000 条练习记录（`MAX_ACTIVE_SESSIONS` / `MAX_SESSIONS_PER_USER` / `STALE_SESSION_HOURS` 可配置）。

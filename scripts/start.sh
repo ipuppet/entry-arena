@@ -21,6 +21,11 @@ if [ -z "${DATABASE_URL:-}" ] && [ ! -f "$BACKEND/.env" ]; then
   echo "Database not configured: set DATABASE_URL=postgresql+psycopg://... or create backend/.env" >&2
   exit 1
 fi
+# Redis 承载限流、分布式锁、WebSocket 广播和比赛调度。
+if [ -z "${REDIS_URL:-}" ] && [ ! -f "$BACKEND/.env" ]; then
+  echo "Redis not configured: set REDIS_URL=redis://... or create backend/.env" >&2
+  exit 1
+fi
 
 echo "==> Syncing backend dependencies (uv)"
 uv sync --locked --no-dev
@@ -31,13 +36,12 @@ uv run --locked --no-dev flask db upgrade
 
 echo "==> Starting backend API: http://${HOST}:${PORT}"
 echo "    WebSocket: ws://${HOST}:${PORT}/api/competitions/<uuid>/ws"
-# A single worker keeps the in-process WebSocket fan-out and rate limiter
-# coherent.  Threads are required because each open WebSocket holds one.
-# The database is PostgreSQL now, but the single-process hub/lock/limiter
-# still means multi-worker deployments need Redis (or similar) first.
+# Redis shares rate limits, locks, realtime fan-out and scheduler election
+# across workers, so multiple Gunicorn workers are safe.  Threads are still
+# required because each open WebSocket holds one.
 exec uv run --locked --no-dev gunicorn \
   --worker-class gthread \
-  --workers 1 \
+  --workers "${WORKERS:-2}" \
   --threads "${THREADS:-64}" \
   --bind "${HOST}:${PORT}" \
   wsgi:app

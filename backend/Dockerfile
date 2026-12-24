@@ -13,7 +13,7 @@ WORKDIR /app
 
 # Resolve and install runtime dependencies from the lockfile. This layer is
 # cached independently of the application source code.
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock uv.toml ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY . .

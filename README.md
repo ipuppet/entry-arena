@@ -102,6 +102,8 @@ FLASK_APP=wsgi uv run flask seed-demo-user
 
 uv 会根据 `pyproject.toml` 创建/复用 `backend/.venv`，并按 `uv.lock` 安装依赖；`uv run` 会自动确保环境与锁文件一致。升级依赖时使用 `uv lock --upgrade`，提交更新后的 `uv.lock`。
 
+项目通过 `backend/uv.toml` 将默认索引固定为清华大学 TUNA 镜像（`https://pypi.tuna.tsinghua.edu.cn/simple`），本地和 Docker 构建均使用该源；`uv.lock` 中记录的下载地址也已同步指向该镜像。
+
 ### 3. 开发模式
 
 ```bash

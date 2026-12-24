@@ -1,0 +1,4 @@
+# 使用清华大学 TUNA 镜像源加速 Python 依赖解析与下载
+[[index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true

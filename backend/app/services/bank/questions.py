@@ -1,4 +1,4 @@
-"""Replacing a draft bank's columns and question rows."""
+"""Replacing a ready bank's columns and question rows."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from app.models.user import User
 from app.services.bank_columns import clean_columns, clean_question_values
 from app.utils import utcnow
 
-from .core import _bank_serialized
+from .core import _bank_serialized, _live_competition_count
 
 @_bank_serialized
 def replace_questions(
@@ -17,8 +17,17 @@ def replace_questions(
 ) -> QuestionBank:
     if bank.owner_id != user.id:
         raise ApiError("FORBIDDEN", "只有创建者可以修改题目", 403)
-    if bank.status not in ("draft", "rejected"):
-        raise ApiError("BANK_LOCKED", "只有草稿或已驳回的题库可以编辑题目", 409)
+    if bank.status not in ("ready", "rejected"):
+        raise ApiError("BANK_LOCKED", "只有已就绪或已驳回的题库可以编辑题目", 409)
+    from app.services.competition import competition_guard
+
+    with competition_guard():
+        if _live_competition_count(bank.id):
+            raise ApiError(
+                "BANK_IN_USE",
+                "该题库正被报名中或进行中的比赛使用，暂时不能修改题目",
+                409,
+            )
     if not isinstance(raw_questions, list):
         raise ApiError("VALIDATION_ERROR", "questions 必须是数组", 400)
     if len(raw_questions) == 0:

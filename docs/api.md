@@ -74,14 +74,14 @@
 
 ## 2. 题库（自定义列题目）
 
-题库对象字段：
+题库对象字段（前端显示为：`ready`＝已就绪，`pending`＝审核中，`approved`＝已通过，`rejected`＝已驳回；题库列表不显示公开题库的状态，仅本人已提交的题库显示审核状态）：
 
 ```json
 {
   "uuid": "…32位hex…",
   "name": "柜面业务录入",
   "description": "",
-  "status": "draft | pending | approved | rejected",
+  "status": "ready | pending | approved | rejected",
   "visibility": "public | private",
   "columns": [
     { "key": "col_9f2a1b3c", "header": "身份证号" },
@@ -110,7 +110,7 @@
 
 ### POST `/api/banks`
 
-需登录，任何用户均可创建（每位用户最多 20 个题库，`MAX_BANKS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：`{ "name": "柜面业务录入", "description": "", "visibility": "private", "columns": [{ "header": "姓名" }, { "header": "证件号码" }, { "header": "账号" }, { "header": "金额" }] }`。`columns` **必填**且为 1–12 个 `{key?, header}` 对象（省略、空数组或字符串数组返回 `400 VALIDATION_ERROR`）。响应 `201 { "bank": {...} }`，初始 `draft`、题数 0，列 key 由服务端生成。`visibility` 默认 `private`，表示仅自己保存、自己练习的自有题库；设为 `public` 后仍需提交审核并通过才对外可见。
+需登录，任何用户均可创建（每位用户最多 20 个题库，`MAX_BANKS_PER_USER` 可配置，超出 `429 QUOTA_EXCEEDED`）。请求：`{ "name": "柜面业务录入", "description": "", "visibility": "private", "columns": [{ "header": "姓名" }, { "header": "证件号码" }, { "header": "账号" }, { "header": "金额" }] }`。`columns` **必填**且为 1–12 个 `{key?, header}` 对象（省略、空数组或字符串数组返回 `400 VALIDATION_ERROR`）。响应 `201 { "bank": {...} }`，初始 `ready`、题数 0，列 key 由服务端生成。`visibility` 默认 `private`，表示仅自己保存、自己练习的自有题库；设为 `public` 后仍需提交审核并通过才对外可见。
 
 ### POST `/api/banks/import`
 
@@ -147,7 +147,7 @@
 
 ### PUT `/api/banks/{uuid}`
 
-仅创建者。`name`、`description` 只能在状态为 `draft` 或 `rejected` 时修改（否则 `409 BANK_LOCKED`）；`visibility` 可随时单独修改，不触发重新审核，也不会改变审核状态。设为私有后自动取消比赛套题标记；若题库正被已发布或进行中的比赛使用，返回 `409 BANK_IN_USE`。列定义与题目内容必须通过 `PUT /api/banks/{uuid}/questions` 一并替换（见下）。
+仅创建者。`name`、`description` 只能在状态为 `ready` 或 `rejected` 时修改（否则 `409 BANK_LOCKED`）；若题库正被报名中或进行中的比赛使用，内容修改返回 `409 BANK_IN_USE`。`visibility` 可随时单独修改，不触发重新审核，也不会改变审核状态。设为私有后自动取消管理员指定的比赛套题标记；若题库正被报名中或进行中的比赛使用，返回 `409 BANK_IN_USE`。列定义与题目内容必须通过 `PUT /api/banks/{uuid}/questions` 一并替换（见下）。
 
 ### DELETE `/api/banks/{uuid}`
 
@@ -155,7 +155,7 @@
 
 ### PUT `/api/banks/{uuid}/questions`
 
-仅创建者，且状态为 `draft` / `rejected`。整体替换列定义与题目，事务内完成。请求：
+仅创建者，且状态为 `ready` / `rejected`；若题库正被报名中或进行中的比赛使用，返回 `409 BANK_IN_USE`。整体替换列定义与题目，事务内完成。请求：
 
 ```json
 {
@@ -181,16 +181,16 @@
 
 ### POST `/api/banks/{uuid}/submit`
 
-仅创建者。`draft` / `rejected` → `pending`，清空 `reject_reason`；至少 1 道题（否则 `409 EMPTY_BANK`）。
+仅创建者。`ready` / `rejected` → `pending`，清空 `reject_reason`；至少 1 道题（否则 `409 EMPTY_BANK`）。
 
 ### POST `/api/banks/{uuid}/withdraw`
 
-仅创建者。`pending` → `draft`；`approved` → `draft`（下架，立即对其他用户不可用）。若题库正被进行中或报名中的比赛使用，返回 `409 BANK_IN_USE`。
+仅创建者。`pending` → `ready`；`approved` → `ready`（下架，立即对其他用户不可用）。若题库正被进行中或报名中的比赛使用，返回 `409 BANK_IN_USE`。
 
 状态机：
 
 ```text
-draft --submit--> pending --approve--> approved --withdraw--> draft
+ready --submit--> pending --approve--> approved --withdraw--> ready
                      |--reject--> rejected --submit--> pending
 ```
 
@@ -210,7 +210,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 需登录。请求：`{ "bank_uuid": "…", "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"] }`。`column_keys` 可选，**省略即全选**题库的所有列；显式提供时必须是非空、无重复且都属于该题库的 key 数组（否则 `400 VALIDATION_ERROR`）。服务端按题库列顺序保存/返回所选子集。
 
-- 创建者可以对自己任意审核状态（`draft`/`pending`/`approved`/`rejected`）、任意可见性的题库开始计分练习；其他用户只能练习 `approved + public` 题库，未审核或私有题库对其不可见（`404`），已公开但未审核时不能练习。比赛仍需 `approved + public` 且管理员指定的套题。
+- 创建者可以对自己任意审核状态（`ready`/`pending`/`approved`/`rejected`）、任意可见性的题库开始计分练习；其他用户只能练习 `approved + public` 题库，未审核或私有题库对其不可见（`404`），已公开但未审核时不能练习。比赛的可选套题为管理员指定的 `approved + public` 题库，或创建者自己的题库（含私有题库，任意审核状态）；参赛者通过已加入的比赛开始答题时，可以作答创建者的私有套题，但不能在题库接口中查看或普通练习它。
 - 服务端在创建时把所选列的 `{key, header}` 快照到 `answer_sessions.columns`，并把每道题对应列的目标值快照到 `session_questions.target_values`，之后题库被修改/删除不影响本次判定。
 - 响应 `201`：
 
@@ -373,7 +373,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### GET `/api/competitions/sets`
 
-需登录。返回 `{ "items": [ {题库字段 + owner} ] }`：已通过审核、`public` 且被管理员指定为比赛套题的题库。
+需登录。返回 `{ "items": [ {题库字段 + owner} ] }`：当前用户可选的比赛套题，即已通过审核、`public` 且被管理员指定为比赛套题的题库，加上当前用户自己创建的全部有题目的题库（含私有、已就绪等任意审核状态）。空题库不返回。
 
 ### POST `/api/competitions`
 
@@ -383,7 +383,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 { "title": "周三擂台赛", "description": "可选", "bank_uuid": "…", "visibility": "public", "min_speed_cpm": 100, "min_accuracy": 0.5, "min_completion_rate": 0.8, "column_keys": ["col_9f2a1b3c", "col_7c8d9e0f"], "show_error_hints": null, "allow_answer_revision": null, "countdown_seconds": 600 }
 ```
 
-- `title` 1–80 字；`description` ≤500；必须选择一个可用的比赛套题（否则 `409 BANK_NOT_AVAILABLE`）。`visibility` 可选 `public`（默认，公开：列表可见且可直接加入）或 `private`（私有：未参加者列表不可见，仅能凭邀请码加入），其他值 `400 VALIDATION_ERROR`；`draft`/`open` 阶段可修改，开始后锁定。
+- `title` 1–80 字；`description` ≤500；必须选择一个可用的比赛套题（管理员指定且 `approved + public` 的套题，或创建者自己的有题目的题库，私有题库无需审核；否则 `409 BANK_NOT_AVAILABLE` / `EMPTY_BANK`）。`visibility` 可选 `public`（默认，公开：列表可见且可直接加入）或 `private`（私有：未参加者列表不可见，仅能凭邀请码加入），其他值 `400 VALIDATION_ERROR`；`draft`/`open` 阶段可修改，开始后锁定。
 - `min_speed_cpm` 整数 0–30000（字符/分钟），缺省 0；`min_accuracy` 0–1 小数（`0.5` = 50%），缺省 0；`min_completion_rate` 0–1 小数（`0.8` = 80%），缺省且默认 **0.8**，0 表示不限制。低于任一阈值则有效得分 0、`raw_score` 保留。
 - `column_keys` 可选，省略即全选题库所有列，默认全选；显式提供时必须是该套题的非空、无重复 key 数组（否则 `400 VALIDATION_ERROR`）。服务端保存为有序的 `columns` 快照，之后同一比赛的所有参赛者都只使用这组列。
 - `show_error_hints` 可选，缺省/`null` 表示跟随参赛者个人偏好；`true`/`false` 为比赛级覆盖，必须是布尔值或 `null`（其他类型 `400 VALIDATION_ERROR`）。
@@ -458,7 +458,7 @@ draft --submit--> pending --approve--> approved --withdraw--> draft
 
 ### GET `/api/admin/banks?status=&page=&page_size=`
 
-审核/管理列表，含 `owner`、`question_count`、`is_competition_set`。`status` 可为 `draft|pending|approved|rejected`，省略表示全部。
+审核/管理列表，含 `owner`、`question_count`、`is_competition_set`。`status` 可为 `ready|pending|approved|rejected`，省略表示全部。
 
 ### GET `/api/admin/banks/{uuid}`
 

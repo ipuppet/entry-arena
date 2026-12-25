@@ -29,7 +29,7 @@ bp = Blueprint("competitions", __name__, url_prefix="/competitions")
 @bp.get("/sets")
 @login_required
 def list_competition_set_banks():
-    return jsonify({"items": competition.list_competition_set_banks()})
+    return jsonify({"items": competition.list_competition_set_banks(current_user)})
 
 
 @bp.post("")

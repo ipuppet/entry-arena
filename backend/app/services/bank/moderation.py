@@ -19,8 +19,8 @@ from .core import (
 @_bank_serialized
 def submit_bank(bank: QuestionBank, user: User) -> QuestionBank:
     _require_owner(bank, user)
-    if bank.status not in ("draft", "rejected"):
-        raise ApiError("INVALID_STATUS", "只有草稿或已驳回的题库可以提交审核", 409)
+    if bank.status not in ("ready", "rejected"):
+        raise ApiError("INVALID_STATUS", "只有已就绪或已驳回的题库可以提交审核", 409)
     if not bank.questions:
         raise ApiError("EMPTY_BANK", "题库至少需要 1 道题才能提交", 409)
     bank.status = "pending"
@@ -40,12 +40,12 @@ def withdraw_bank(bank: QuestionBank, user: User) -> QuestionBank:
         db.session.refresh(bank)
         _require_owner(bank, user)
         if bank.status not in ("pending", "approved"):
-            raise ApiError("INVALID_STATUS", "只有待审核或已通过的题库可以撤回", 409)
+            raise ApiError("INVALID_STATUS", "只有审核中或已通过的题库可以撤回", 409)
         if _live_competition_count(bank.id):
             raise ApiError(
-                "BANK_IN_USE", "该题库仍被已发布或进行中的比赛使用，暂时不能撤回", 409
+                "BANK_IN_USE", "该题库仍被报名中或进行中的比赛使用，暂时不能撤回", 409
             )
-        bank.status = "draft"
+        bank.status = "ready"
         # A withdrawn bank is no longer usable as a competition set until an
         # admin designates it again after re-approval.
         bank.is_competition_set = False
@@ -71,7 +71,7 @@ def set_competition_set(bank: QuestionBank, reviewer: User, value) -> QuestionBa
             )
         if not value and _live_competition_count(bank.id):
             raise ApiError(
-                "BANK_IN_USE", "该套题仍被已发布或进行中的比赛使用，暂时不能取消套题", 409
+                "BANK_IN_USE", "该套题仍被报名中或进行中的比赛使用，暂时不能取消套题", 409
             )
         bank.is_competition_set = value
         bank.updated_at = utcnow()
@@ -91,7 +91,7 @@ def review_bank(bank: QuestionBank, reviewer: User, action, reason=None) -> Ques
     if not reviewer.can_review:
         raise ApiError("FORBIDDEN", "需要审核员或管理员权限", 403)
     if bank.status != "pending":
-        raise ApiError("INVALID_STATUS", "只有待审核的题库可以审核", 409)
+        raise ApiError("INVALID_STATUS", "只有审核中的题库可以审核", 409)
     if action not in ("approve", "reject"):
         raise ApiError("VALIDATION_ERROR", "action 只能是 approve 或 reject", 400)
     if action == "reject":

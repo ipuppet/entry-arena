@@ -81,7 +81,10 @@ def _start_attempt_locked(comp: Competition, user: User) -> dict:
         raise ApiError("NOT_PARTICIPANT", "请先加入比赛", 403)
     if participant.session_id is not None:
         raise ApiError("ALREADY_PARTICIPATED", "你已经参加过本次比赛，不能重复开始", 409)
-    bank = _require_eligible_set(comp.bank)
+    # Eligibility is judged against the competition creator (the bank's
+    # owner for a self-owned set), not the participant: participants who
+    # joined a room may answer a private bank they cannot otherwise view.
+    bank = _require_eligible_set(comp.bank, comp.creator_id)
     comp.columns = _resolve_comp_columns(comp)
     result = practice.create_session(
         user,

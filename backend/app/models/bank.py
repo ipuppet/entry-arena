@@ -10,7 +10,7 @@ from sqlalchemy.orm import column_property
 from app.extensions import db
 from app.utils import to_iso, utcnow
 
-BANK_STATUSES = ("draft", "pending", "approved", "rejected")
+BANK_STATUSES = ("ready", "pending", "approved", "rejected")
 BANK_VISIBILITIES = ("public", "private")
 
 
@@ -27,12 +27,13 @@ class QuestionBank(db.Model):
     # Custom column layout: [{"key": "...", "header": "..."}].
     columns = db.Column(db.JSON, nullable=False)
     owner_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
-    status = db.Column(db.String(16), nullable=False, default="draft")
+    status = db.Column(db.String(16), nullable=False, default="ready")
     visibility = db.Column(
         db.String(16), nullable=False, default="private", server_default="private"
     )
-    # Admin-designated "套题": approved public banks that may be chosen when
-    # creating a competition.
+    # Admin-designated "套题": approved public banks that may be chosen by
+    # any creator.  A creator may also choose any bank they own, including a
+    # private one, without this flag.
     is_competition_set = db.Column(db.Boolean, nullable=False, default=False)
     reject_reason = db.Column(db.Text, nullable=True)
     reviewed_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True)

@@ -191,7 +191,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>{{ isEdit ? '编辑比赛' : '新建比赛' }}</h1>
-        <p>只有管理员指定的套题可选；创建者选择比赛使用的列（默认全选），设置公开或私有、是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好）。比赛得分满分 100 分，按正确格的难度加权净工作量计算：错误、空白与未完成均不计分；低于最低净正确录入速度、最低正确率或最低完成度时，本次比赛得分记为 0 分。</p>
+        <p>可选择管理员指定的套题，或自己创建的题库（含私有题库）；创建者选择比赛使用的列（默认全选），设置公开或私有、是否提示错误项以及是否允许退回修改已提交的题目（设置后覆盖参赛者个人偏好）。比赛得分满分 100 分，按正确格的难度加权净工作量计算：错误、空白与未完成均不计分；低于最低净正确录入速度、最低正确率或最低完成度时，本次比赛得分记为 0 分。</p>
       </div>
     </div>
 
@@ -251,11 +251,11 @@ onMounted(load)
         >
           <option value="" disabled>请选择套题</option>
           <option v-for="s in competitionSets" :key="s.uuid" :value="s.uuid">
-            {{ s.name }}（{{ s.question_count }} 题 · {{ s.owner?.nickname || '—' }}）
+            {{ s.name }}（{{ s.question_count }} 题 · {{ s.visibility === 'private' ? '我的私有题库' : (s.owner?.nickname || '—') }}）
           </option>
         </select>
         <div v-else class="empty small">
-          暂无可用套题。需要管理员先在「审核 → 套题管理」中，把已通过且公开的题库指定为比赛套题。
+          暂无可用套题。请先创建带题目的私有题库，或等待管理员在「审核 → 套题管理」中指定公开套题。
         </div>
         <div v-if="selectedSetBank" class="form-hint">
           {{ selectedSetBank.description || '暂无描述' }} · 共 {{ selectedSetBank.question_count }} 题 · 列：{{ columnsLabel(selectedSetBank.columns) }}

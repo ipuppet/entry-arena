@@ -39,7 +39,7 @@ def create_session(
     """Start a practice session (or return a non-scored preview).
 
     The owner can practice their own bank in any review state (including
-    draft/pending/rejected) and regardless of visibility (banks default to
+    ready/pending/rejected) and regardless of visibility (banks default to
     private).  Other users can only practice approved public banks.  The owner
     may also preview their unapproved bank without creating a scored session.
     ``column_keys`` selects the columns to practise; omitted means all.  When
@@ -47,7 +47,13 @@ def create_session(
     linked to that competition.
     """
     bank = bank_service.find_bank_by_uuid(bank_uuid) if isinstance(bank_uuid, str) else None
-    if bank is None or not bank_service.can_view(bank, user):
+    # A competition attempt is authorized by the participant row (checked by
+    # the competition service), so a participant may answer the competition's
+    # own private bank without being able to view that bank elsewhere.
+    is_competition_attempt = (
+        competition is not None and bank is not None and competition.bank_id == bank.id
+    )
+    if bank is None or not (bank_service.can_view(bank, user) or is_competition_attempt):
         raise ApiError("BANK_NOT_FOUND", "题库不存在", 404)
 
     bank_columns = [dict(column) for column in (bank.columns or [])]
@@ -72,12 +78,13 @@ def create_session(
             "questions": question_rows,
         }
 
-    if bank.status != "approved" and bank.owner_id != user.id:
-        raise ApiError(
-            "BANK_NOT_APPROVED", "题库尚未通过审核，仅创建者可以练习", 409
-        )
-    if bank.visibility != "public" and bank.owner_id != user.id:
-        raise ApiError("BANK_NOT_APPROVED", "题库未公开，不能开始练习", 409)
+    if competition is None:
+        if bank.status != "approved" and bank.owner_id != user.id:
+            raise ApiError(
+                "BANK_NOT_APPROVED", "题库尚未通过审核，仅创建者可以练习", 409
+            )
+        if bank.visibility != "public" and bank.owner_id != user.id:
+            raise ApiError("BANK_NOT_APPROVED", "题库未公开，不能开始练习", 409)
     if not questions:
         raise ApiError("EMPTY_BANK", "题库没有题目", 409)
 

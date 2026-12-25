@@ -156,9 +156,25 @@ def _find_bank_by_uuid(uuid):
     return bank_service.find_bank_by_uuid(uuid)
 
 
-def _require_eligible_set(bank) -> QuestionBank:
-    if bank is None or not bank.is_competition_set or not bank_service.is_available(bank):
-        raise ApiError("BANK_NOT_AVAILABLE", "所选套题不可用或未被审核员/管理员指定为比赛套题", 409)
+def _require_eligible_set(bank, owner_id: int) -> QuestionBank:
+    """Return ``bank`` when it may be used as a competition set by ``owner_id``.
+
+    Eligible sets are admin-designated approved public banks plus every bank
+    owned by the competition creator (private banks included).  The owner's
+    own banks are usable regardless of review state/visibility so a private
+    bank does not need to be approved or made public first.
+    """
+    if bank is None:
+        raise ApiError(
+            "BANK_NOT_AVAILABLE", "所选套题不可用或未被审核员/管理员指定为比赛套题", 409
+        )
+    is_own = bank.owner_id == owner_id
+    if not is_own and not (bank.is_competition_set and bank_service.is_available(bank)):
+        raise ApiError(
+            "BANK_NOT_AVAILABLE", "所选套题不可用或未被审核员/管理员指定为比赛套题", 409
+        )
+    if not bank.question_count:
+        raise ApiError("EMPTY_BANK", "所选套题没有题目", 409)
     return bank
 
 
@@ -166,14 +182,14 @@ def _resolve_comp_columns(comp: Competition) -> list[dict]:
     """Refresh competition columns from the current bank layout by key."""
     bank = comp.bank
     if bank is None:
-        raise ApiError("BANK_NOT_AVAILABLE", "比赛套题当前不可用，请联系管理员", 409)
+        raise ApiError("BANK_NOT_AVAILABLE", "比赛套题当前不可用，请联系比赛创建者", 409)
     keys = [column["key"] for column in (comp.columns or [])]
     try:
         return resolve_columns(bank.columns, keys)
     except ApiError as err:
         if err.status == 400:
             raise ApiError(
-                "BANK_NOT_AVAILABLE", "比赛所选的题目列在当前套题中已不可用，请联系管理员", 409
+                "BANK_NOT_AVAILABLE", "比赛所选的题目列在当前套题中已不可用，请联系比赛创建者", 409
             )
         raise
 

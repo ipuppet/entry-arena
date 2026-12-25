@@ -36,7 +36,11 @@ function isOwner(bank) {
 }
 
 function canEdit(bank) {
-  return isOwner(bank) && (bank.status === 'draft' || bank.status === 'rejected')
+  return isOwner(bank) && (bank.status === 'ready' || bank.status === 'rejected')
+}
+
+function showsReviewStatus(bank) {
+  return isOwner(bank) && bank.status !== 'ready'
 }
 
 async function toggleVisibility(bank) {
@@ -44,7 +48,7 @@ async function toggleVisibility(bank) {
   const next = bank.visibility === 'private' ? 'public' : 'private'
   if (next === 'private') {
     const confirmed = await confirmAction(
-      '设为私有后，其他用户将无法在题库和练习页面看到它，同时会取消比赛套题标记；若正被已发布或进行中的比赛使用则暂时不能切换。确定继续吗？',
+      '设为私有后，其他用户将无法在题库和练习页面看到它，同时会取消比赛套题标记；若正被报名中或进行中的比赛使用则暂时不能切换。确定继续吗？',
       { title: '设为私有', confirmText: '设为私有' }
     )
     if (!confirmed) return
@@ -75,8 +79,8 @@ async function submitOrWithdraw(bank, action, message) {
   if (action === 'withdraw') {
     const tip =
       bank.status === 'approved'
-        ? '下架后题库将立即对其他用户不可用，并重新变为草稿。确定下架吗？'
-        : '确定撤回审核并转为草稿吗？'
+        ? '下架后题库将立即对其他用户不可用，并回到已就绪状态。确定下架吗？'
+        : '确定撤回审核并转为已就绪状态吗？'
     const confirmed = await confirmAction(tip, {
       title: bank.status === 'approved' ? '下架题库' : '撤回审核',
       confirmText: '确定',
@@ -154,7 +158,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1>题库</h1>
-        <p>这里展示所有公开题库，以及你创建的题库。新建题库默认私有，保存后即可自己练习；公开题库或设为比赛套题需单独提交管理员审核，审核通过后内容锁定。</p>
+        <p>这里展示所有公开题库，以及你创建的题库。新建题库默认私有，保存后即可自己练习，也可以直接用于自己创建的比赛的套题；公开或由管理员设为比赛套题需单独提交审核，审核通过后内容锁定。</p>
       </div>
       <div class="actions">
         <RouterLink class="btn btn-primary" to="/banks/new">+ 新建题库</RouterLink>
@@ -171,7 +175,6 @@ onMounted(load)
           <thead>
             <tr>
               <th>题库</th>
-              <th>状态</th>
               <th class="text-right">题数</th>
               <th>可见性</th>
               <th>更新时间</th>
@@ -183,7 +186,14 @@ onMounted(load)
               <td>
                 <strong>{{ bank.name }}</strong>
                 <span v-if="isOwner(bank)" class="tag tag-joined owner-tag">我创建的</span>
-                <div v-else-if="bank.owner" class="muted small">
+                <span
+                  v-if="showsReviewStatus(bank)"
+                  class="tag"
+                  :class="`tag-${bank.status}`"
+                >
+                  {{ bankStatusLabel(bank.status) }}
+                </span>
+                <div v-if="!isOwner(bank) && bank.owner" class="muted small">
                   {{ bank.owner.nickname }} · {{ bank.owner.branch }}
                 </div>
                 <div class="muted small">列：{{ columnsLabel(bank.columns) }}</div>
@@ -192,7 +202,6 @@ onMounted(load)
                   驳回原因：{{ bank.reject_reason }}
                 </div>
               </td>
-              <td><span class="tag" :class="`tag-${bank.status}`">{{ bankStatusLabel(bank.status) }}</span></td>
               <td class="num text-right">{{ bank.question_count }}</td>
               <td>
                 <button
@@ -244,7 +253,7 @@ onMounted(load)
                     class="btn btn-sm"
                     type="button"
                     :disabled="busyUuid === bank.uuid"
-                    @click="submitOrWithdraw(bank, 'withdraw', bank.status === 'approved' ? '题库已下架' : '已撤回为草稿')"
+                    @click="submitOrWithdraw(bank, 'withdraw', bank.status === 'approved' ? '题库已下架' : '已撤回为已就绪')"
                   >
                     {{ bank.status === 'approved' ? '下架' : '撤回' }}
                   </button>
@@ -279,7 +288,10 @@ onMounted(load)
           <div>
             <h2>{{ previewBank.name }}</h2>
             <span class="muted small">
-              {{ bankStatusLabel(previewBank.status) }} · 共 {{ previewQuestions.length }} 题 · 预览模式不计分、不入库
+              <template v-if="showsReviewStatus(previewBank)">
+                {{ bankStatusLabel(previewBank.status) }} ·
+              </template>
+              共 {{ previewQuestions.length }} 题 · 预览模式不计分、不入库
             </span>
           </div>
           <button class="modal-close" type="button" aria-label="关闭" @click="previewBank = null">×</button>

@@ -880,7 +880,7 @@ def test_private_unreviewed_bank_is_practicable_only_by_owner(app, make_user):
     bank = created.get_json()["bank"]
     # Default visibility is private.
     assert bank["visibility"] == "private"
-    assert bank["status"] == "draft"
+    assert bank["status"] == "ready"
     assert alice.put(
         f"/api/banks/{bank['uuid']}/questions",
         json={"columns": bank["columns"], "questions": [{"values": ["张三"]}]},

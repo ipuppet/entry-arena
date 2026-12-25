@@ -45,8 +45,8 @@ export function columnsLabel(columns) {
 }
 
 const BANK_STATUS_LABELS = {
-  draft: '草稿',
-  pending: '待审核',
+  ready: '已就绪',
+  pending: '审核中',
   approved: '已通过',
   rejected: '已驳回',
 }

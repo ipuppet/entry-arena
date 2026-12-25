@@ -3,7 +3,8 @@
 Business rules all live here so the HTTP layer stays thin:
 
 * Any logged-in user can create a competition (draft) with thresholds.
-* Only an admin-designated ``is_competition_set`` bank can be chosen.
+* An admin-designated ``is_competition_set`` bank or a bank owned by the
+  creator (including a private bank) can be chosen.
 * Creator publishes (open) -> players join -> creator starts (running) ->
   every participant can start exactly one attempt session -> creator finishes.
 * The creator chooses which columns of the set are used (all by default).

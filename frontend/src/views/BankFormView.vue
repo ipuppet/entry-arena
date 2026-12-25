@@ -491,7 +491,7 @@ async function loadBank() {
       lockedMessage.value = '只有题库创建者可以编辑该题库。'
       return
     }
-    if (bank.status !== 'draft' && bank.status !== 'rejected') {
+    if (bank.status !== 'ready' && bank.status !== 'rejected') {
       isLocked.value = true
       lockedMessage.value = `该题库当前状态为「${bankStatusLabel(bank.status)}」，内容已锁定，不可编辑。`
       return

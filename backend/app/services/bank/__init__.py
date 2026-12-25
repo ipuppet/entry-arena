@@ -9,7 +9,7 @@ Implementation is split by responsibility:
 * ``core``       -- shared lock, visibility and live-usage checks
 * ``queries``    -- list scopes for players, owners and reviewers
 * ``lifecycle``  -- create, update and delete
-* ``questions``  -- replace columns and rows of a draft bank
+* ``questions``  -- replace columns and rows of a ready bank
 * ``moderation`` -- submit, withdraw, review and competition-set designation
 """
 

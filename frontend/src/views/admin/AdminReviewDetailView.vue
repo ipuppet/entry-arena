@@ -156,7 +156,7 @@ onMounted(load)
       </div>
       <div v-else class="card">
         <p class="muted" style="margin: 0">
-          该题库当前不是待审核状态，无需再次处理。
+          该题库当前不是审核中状态，无需再次处理。
           <RouterLink to="/admin/reviews">返回审核列表</RouterLink>
         </p>
       </div>

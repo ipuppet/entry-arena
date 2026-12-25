@@ -7,10 +7,10 @@ import { usePagination } from '../../composables/usePagination'
 
 const statusFilter = ref('pending')
 const statusOptions = [
-  { value: 'pending', label: '待审核' },
+  { value: 'pending', label: '审核中' },
   { value: 'approved', label: '已通过' },
   { value: 'rejected', label: '已驳回' },
-  { value: 'draft', label: '草稿' },
+  { value: 'ready', label: '已就绪' },
   { value: '', label: '全部' },
 ]
 

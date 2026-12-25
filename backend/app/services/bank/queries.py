@@ -60,14 +60,25 @@ def list_visible(user: User, page: int, page_size: int) -> dict:
     return _paginate_banks(stmt, page, page_size, include_owner=True)
 
 
-def list_competition_sets() -> list[dict]:
-    """Approved public banks designated by an admin as competition sets."""
+def list_competition_sets(user: User) -> list[dict]:
+    """Sets the current user may choose when creating a competition.
+
+    This is every admin-designated approved public set plus every bank the
+    user owns (private banks included).  Empty banks are left out because a
+    competition cannot start an attempt without questions.
+    """
     stmt = (
         select(QuestionBank)
         .where(
-            QuestionBank.status == "approved",
-            QuestionBank.visibility == "public",
-            QuestionBank.is_competition_set.is_(True),
+            QuestionBank.question_count > 0,
+            or_(
+                QuestionBank.owner_id == user.id,
+                and_(
+                    QuestionBank.status == "approved",
+                    QuestionBank.visibility == "public",
+                    QuestionBank.is_competition_set.is_(True),
+                ),
+            ),
         )
         .options(selectinload(QuestionBank.owner))
         .order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc())

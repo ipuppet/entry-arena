@@ -127,5 +127,5 @@ def list_competitions(user: User, scope: str, page: int, page_size: int) -> dict
     return paginated(items, page, page_size, total)
 
 
-def list_competition_set_banks() -> list[dict]:
-    return bank_service.list_competition_sets()
+def list_competition_set_banks(user: User) -> list[dict]:
+    return bank_service.list_competition_sets(user)

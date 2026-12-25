@@ -57,7 +57,7 @@ def create_bank(
         visibility=_clean_visibility(visibility),
         columns=clean_columns(columns),
         owner_id=user.id,
-        status="draft",
+        status="ready",
     )
     db.session.add(bank)
     db.session.commit()
@@ -69,8 +69,20 @@ def update_bank(bank: QuestionBank, user: User, data: dict) -> QuestionBank:
     if bank.owner_id != user.id:
         raise ApiError("FORBIDDEN", "只有创建者可以修改题库", 403)
     has_content_changes = any(key in data for key in ("name", "description"))
-    if has_content_changes and bank.status not in ("draft", "rejected"):
-        raise ApiError("BANK_LOCKED", "只有草稿或已驳回的题库可以编辑", 409)
+    if has_content_changes and bank.status not in ("ready", "rejected"):
+        raise ApiError("BANK_LOCKED", "只有已就绪或已驳回的题库可以编辑", 409)
+    if has_content_changes:
+        # A ready private bank chosen by an open/running competition must
+        # stay stable until that competition ends.
+        from app.services.competition import competition_guard
+
+        with competition_guard():
+            if _live_competition_count(bank.id):
+                raise ApiError(
+                    "BANK_IN_USE",
+                    "该题库正被报名中或进行中的比赛使用，暂时不能修改",
+                    409,
+                )
     if "name" in data:
         bank.name = _clean_name(data["name"])
     if "description" in data:
@@ -79,7 +91,7 @@ def update_bank(bank: QuestionBank, user: User, data: dict) -> QuestionBank:
         visibility = _clean_visibility(data["visibility"])
         if visibility == "private" and bank.visibility != "private":
             # Changing visibility never re-opens content review, but it must
-            # not pull a bank out from under a published/running competition.
+            # not pull a bank out from under an open/running competition.
             from app.services.competition import competition_guard
 
             with competition_guard():
@@ -89,7 +101,7 @@ def update_bank(bank: QuestionBank, user: User, data: dict) -> QuestionBank:
                 if _live_competition_count(bank.id):
                     raise ApiError(
                         "BANK_IN_USE",
-                        "该题库正被已发布或进行中的比赛使用，暂时不能设为私有",
+                        "该题库正被报名中或进行中的比赛使用，暂时不能设为私有",
                         409,
                     )
                 bank.visibility = visibility
@@ -113,7 +125,7 @@ def delete_bank(bank: QuestionBank, user: User) -> None:
             raise ApiError("FORBIDDEN", "只有创建者或管理员可以删除题库", 403)
         if _live_competition_count(bank.id):
             raise ApiError(
-                "BANK_IN_USE", "该题库仍被已发布或进行中的比赛使用，暂时不能删除", 409
+                "BANK_IN_USE", "该题库仍被报名中或进行中的比赛使用，暂时不能删除", 409
             )
         # Keep history readable: detach sessions/competitions but leave the
         # bank_name snapshots and the participants' answer snapshots intact.

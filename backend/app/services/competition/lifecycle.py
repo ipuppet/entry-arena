@@ -44,7 +44,7 @@ def _create_competition_locked(user: User, data: dict) -> Competition:
     ) or 0
     if current >= quota:
         raise ApiError("QUOTA_EXCEEDED", f"每位用户最多创建 {quota} 场比赛", 429)
-    bank = _require_eligible_set(_find_bank_by_uuid(data.get("bank_uuid")))
+    bank = _require_eligible_set(_find_bank_by_uuid(data.get("bank_uuid")), user.id)
     columns = resolve_columns(bank.columns, data.get("column_keys"))
     comp = Competition(
         title=_clean_title(data.get("title")),
@@ -111,14 +111,14 @@ def _update_competition_locked(comp: Competition, user: User, data: dict) -> Com
         comp.countdown_seconds = _clean_countdown_seconds(data["countdown_seconds"])
     bank_changed = False
     if "bank_uuid" in data:
-        bank = _require_eligible_set(_find_bank_by_uuid(data["bank_uuid"]))
+        bank = _require_eligible_set(_find_bank_by_uuid(data["bank_uuid"]), user.id)
         bank_changed = bank.id != comp.bank_id
         comp.bank_id = bank.id
         comp.bank_name = bank.name
     if comp.bank_id is None:
         raise ApiError("BANK_NOT_AVAILABLE", "请选择一个可用的比赛套题", 409)
     if bank_changed or "column_keys" in data:
-        bank = _require_eligible_set(comp.bank)
+        bank = _require_eligible_set(comp.bank, comp.creator_id)
         comp.columns = resolve_columns(bank.columns, data.get("column_keys"))
     comp.updated_at = utcnow()
     db.session.commit()
@@ -155,7 +155,7 @@ def _publish_competition_locked(comp: Competition, user: User) -> Competition:
     _require_creator(comp, user)
     if comp.status != "draft":
         raise ApiError("INVALID_STATUS", "只有草稿状态的比赛可以发布", 409)
-    _require_eligible_set(comp.bank)
+    _require_eligible_set(comp.bank, comp.creator_id)
     comp.columns = _resolve_comp_columns(comp)
     comp.status = "open"
     comp.updated_at = utcnow()
@@ -174,7 +174,7 @@ def _start_competition_locked(comp: Competition, user: User) -> Competition:
     _require_creator(comp, user)
     if comp.status != "open":
         raise ApiError("INVALID_STATUS", "只有已发布且未开始的比赛可以开始", 409)
-    _require_eligible_set(comp.bank)
+    _require_eligible_set(comp.bank, comp.creator_id)
     comp.columns = _resolve_comp_columns(comp)
     if comp.participant_count < 1:
         raise ApiError("NO_PARTICIPANTS", "比赛至少需要 1 名参赛者", 409)
